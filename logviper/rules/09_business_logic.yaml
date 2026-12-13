@@ -1,0 +1,186 @@
+# LogViper Business Logic Hints & Abuse Surface Rules (Section 5.9)
+
+- id: LH-LOGIC-001
+  title: Price, amount, discount, or coupon calculation logged
+  category: business_logic
+  severity: medium
+  confidence: 76
+  cwe: [CWE-532, CWE-840]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:final_?price|total_?amount|discount_?amount|coupon_?code|promo_?code|payable_?amount)\b["'']?\s*[:=]\s*["'']?([^\s"'',}]+)'
+    capture_group: 0
+    keywords: [final_price, total_amount, discount_amount, coupon_code, promo_code, payable_amount]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 14, keep_suffix: 3}
+  description: Client-side pricing, discount, or coupon calculation fields were logged.
+  impact: Reveals client-side pricing logic and parameters often targeted for price/coupon tampering.
+  remediation: Enforce all pricing, discount, and coupon calculations strictly server-side and remove debug logs.
+  attack_scenario: Checkout logs show client-computed `discount_amount` and `final_price` before API submission.
+  references:
+    - https://cwe.mitre.org/data/definitions/840.html
+  tags: [business-logic, pricing, coupon]
+
+- id: LH-LOGIC-002
+  title: Balance, credit limit, or transaction quota calculation logged
+  category: business_logic
+  severity: medium
+  confidence: 78
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:wallet_?balance|available_?balance|daily_?limit|txn_?limit|remaining_?quota|credit_?limit)\b["'']?\s*[:=]\s*["'']?([0-9.,]+)'
+    capture_group: 0
+    keywords: [wallet_balance, available_balance, daily_limit, txn_limit, remaining_quota, credit_limit]
+  context_lines: 2
+  mask: {keep_prefix: 14, keep_suffix: 2}
+  description: Financial balance, transaction limit, or usage quota values were logged to logcat.
+  impact: Exposes sensitive account financial state and transaction threshold enforcement details.
+  remediation: Omit financial balances and limit calculations from client logs.
+  attack_scenario: Wallet transfer logs reveal exact daily_limit and available_balance checks.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [business-logic, balance, limits]
+
+- id: LH-LOGIC-003
+  title: Role, entitlement, or feature-gating check logged
+  category: business_logic
+  severity: medium
+  confidence: 76
+  cwe: [CWE-200, CWE-840]
+  masvs: [MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:is_?admin|user_?role|entitlement|is_?premium|is_?subscribed|subscription_?tier|can_?access)\b["'']?\s*[:=]\s*["'']?([^\s"'',}]+)'
+    capture_group: 0
+    keywords: [is_admin, user_role, entitlement, is_premium, is_subscribed, subscription_tier, can_access]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 14, keep_suffix: 2}
+  description: Authorization role, subscription tier, or client-side feature-gating checks were logged.
+  impact: Reveals role names and client-side gating flags that attackers may target via tampering or API replay.
+  remediation: Enforce authorization and entitlement checks server-side and suppress role/entitlement debug logs.
+  attack_scenario: App logs `is_premium=false` or `user_role=STAFF` during feature gate evaluation.
+  references:
+    - https://cwe.mitre.org/data/definitions/840.html
+  tags: [business-logic, entitlement, authorization]
+
+- id: LH-LOGIC-004
+  title: Server error message revealing backend state machine
+  category: business_logic
+  severity: low
+  confidence: 76
+  cwe: [CWE-209]
+  masvs: [MASVS-CODE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:invalid state transition|cannot transition from|order_?state|kyc_?status|workflow_?state)\b["'']?\s*[:=]?\s*["'']?([^\r\n]{4,100})'
+    capture_group: 0
+    keywords: [invalid state transition, cannot transition from, order_state, kyc_status, workflow_state]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Logs reveal backend workflow state-machine names or illegal transition error responses.
+  impact: Assists attackers in mapping multi-step workflow states to find step-skipping vulnerabilities.
+  remediation: Return standardized error codes and avoid logging detailed internal state transitions.
+  attack_scenario: Skipping KYC step causes server error logged as `cannot transition from PENDING_DOC to APPROVED`.
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [business-logic, state-machine]
+
+- id: LH-LOGIC-005
+  title: User enumeration hint in authentication log
+  category: business_logic
+  severity: medium
+  confidence: 78
+  cwe: [CWE-204, CWE-209]
+  masvs: [MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(user[ _]?(?:does not exist|not found)|email[ _]?not[ _]?registered|account[ _]?exists\s*[:=]\s*(?:true|false)|invalid password for valid user)\b'
+    capture_group: 1
+    keywords: [does not exist, not registered, account_exists, valid user]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: Authentication logs or captured server errors distinguish between unknown accounts and wrong passwords.
+  impact: Indicates potential user enumeration behavior in login, registration, or password-reset flows.
+  remediation: Use uniform authentication error messages and avoid logging account-existence flags.
+  attack_scenario: Login response error logged as `user_not_found` vs `incorrect_password`.
+  references:
+    - https://cwe.mitre.org/data/definitions/204.html
+  tags: [business-logic, user-enumeration]
+
+- id: LH-LOGIC-006
+  title: Rate-limit or OTP attempt counter disclosed
+  category: business_logic
+  severity: low
+  confidence: 78
+  cwe: [CWE-209, CWE-307]
+  masvs: [MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:rate_?limit_?remaining|otp_?attempts?_?(?:left|count|remaining)|retry_?after_?sec)\b["'']?\s*[:=]\s*["'']?(\d+)'
+    capture_group: 0
+    keywords: [rate_limit_remaining, otp_attempt, retry_after]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 2}
+  description: Rate-limiting counters or OTP retry counts were logged to logcat.
+  impact: Reveals exact retry limits and cooldown durations to brute-force attackers.
+  remediation: Keep rate-limit telemetry server-side and refrain from printing retry counters in logs.
+  attack_scenario: OTP verification logs display `otp_attempts_remaining=4` after each failed guess.
+  references:
+    - https://cwe.mitre.org/data/definitions/307.html
+  tags: [business-logic, rate-limit, otp]
+
+- id: LH-LOGIC-007
+  title: Predictable or sequential transaction/order ID pattern detected
+  category: business_logic
+  severity: medium
+  confidence: 76
+  cwe: [CWE-330, CWE-639]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: detector
+    detector: sequential_id
+    keywords: [order_id, orderid, txn_id, txnid, transaction_id, invoice_id, booking_id]
+  context_lines: 2
+  mask: {keep_prefix: 10, keep_suffix: 2}
+  description: Sequential or incrementing numeric transaction/order IDs were observed across log entries.
+  impact: Predictable sequential IDs facilitate Insecure Direct Object Reference (IDOR) enumeration attacks.
+  remediation: Use non-sequential UUIDv4 or cryptographically random opaque identifiers for orders and transactions.
+  attack_scenario: Consecutive orders logged `order_id=100451` and `order_id=100452`, indicating IDOR enumeration risk.
+  references:
+    - https://cwe.mitre.org/data/definitions/639.html
+  tags: [business-logic, idor, sequential-id]
+
+- id: LH-LOGIC-008
+  title: Client-side transaction or KYC approval override flag logged
+  category: business_logic
+  severity: high
+  confidence: 80
+  cwe: [CWE-602, CWE-840]
+  masvs: [MASVS-RESILIENCE-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:skip_?kyc|bypass_?otp|force_?approve|mock_?payment|skip_?pin)\b["'']?\s*[:=]\s*["'']?(true|false|1|0)'
+    capture_group: 0
+    keywords: [skip_kyc, bypass_otp, force_approve, mock_payment, skip_pin]
+  context_lines: 3
+  mask: {keep_prefix: 14, keep_suffix: 2}
+  description: Client-side workflow bypass flags (`skip_kyc`, `bypass_otp`, `mock_payment`) appeared in logs.
+  impact: If honored by backend APIs or modifiable via memory tampering, allows critical business-logic bypasses.
+  remediation: Remove all mock/bypass flags from production builds and enforce checks exclusively server-side.
+  attack_scenario: App logs `mock_payment=false` or `skip_otp=false` during payment initialization.
+  references:
+    - https://cwe.mitre.org/data/definitions/602.html
+  tags: [business-logic, bypass-flag]

@@ -1,0 +1,542 @@
+# LogViper PII & Financial Data Exposure Rules (Section 5.2)
+
+- id: LH-PII-001
+  title: Email address exposed in log
+  category: pii
+  severity: low
+  confidence: 82
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,128}\.[A-Za-z]{2,12})\b'
+    capture_group: 1
+    keywords: ['@']
+  where:
+    tags_exclude: [ExampleTag, TestHarness, jank_cuj_events_begin_request, FrameTracker, pps_core, wireguard, kernel, init, dvm_lock_sample, apexd, device-mapper]
+  validators: [not_placeholder, not_false_email]
+  context_lines: 2
+  mask: {keep_prefix: 2, keep_suffix: 4}
+  description: A user or customer email address was written to Android logcat.
+  impact: Exposes personal contact identifiers (PII) to any local process or ADB user with log read access.
+  remediation: Hash or omit email addresses from client-side diagnostic logs.
+  attack_scenario: User profile fetch or crash metadata logs the victim's email address in plaintext.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [pii, email]
+
+- id: LH-PII-002
+  title: Phone number exposed in log
+  category: pii
+  severity: medium
+  confidence: 72
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(?:\b(?:phone|mobile|msisdn|tel|contact_?no|cell)\b["'']?\s*[:=]\s*["'']?(\+?[0-9][0-9\s-]{8,15}[0-9])|(\+91[\s-]?[6-9][0-9]{9}|\+[1-9][0-9]{7,14})\b)'
+    capture_group: 0
+    keywords: [phone, mobile, msisdn, '+91', '+1']
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: A phone number (E.164 or regional format such as +91) was logged to logcat.
+  impact: Leaks subscriber phone numbers (PII), enabling targeted phishing, SIM-swap prep, or privacy violations.
+  remediation: Avoid logging phone numbers or MSISDNs in debug, analytics, or OTP workflows.
+  attack_scenario: Registration or OTP request logs display the user's mobile number in cleartext.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, phone]
+
+- id: LH-PII-003
+  title: Full name exposed near PII label
+  category: pii
+  severity: low
+  confidence: 70
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:full_?name|customer_?name|first_?name|last_?name|cardholder_?name|holder_?name)\b["'']?\s*[:=]\s*["'']?([A-Za-z][A-Za-z .''-]{2,48})'
+    capture_group: 1
+    keywords: [full_name, fullname, customer_name, first_name, last_name, cardholder, holder_name]
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 2, keep_suffix: 1}
+  description: A person's name was logged alongside an explicit PII field label.
+  impact: Discloses personal identity attributes in unprivileged logcat buffers.
+  remediation: Strip customer and KYC identity fields before logging profiles or API responses.
+  attack_scenario: Profile API response logging reveals customer full names in logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, name]
+
+- id: LH-PII-004
+  title: Date of birth (DOB) exposed near label
+  category: pii
+  severity: medium
+  confidence: 78
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:dob|date_?of_?birth|birth_?date)\b["'']?\s*[:=]\s*["'']?([0-9]{2,4}[-/][0-9]{2}[-/][0-9]{2,4})'
+    capture_group: 1
+    keywords: [dob, date_of_birth, birth_date]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 0, keep_suffix: 4}
+  description: A user's date of birth was logged in logcat.
+  impact: DOB combined with name or email aids identity theft and knowledge-based authentication bypass.
+  remediation: Omit KYC and identity verification dates from client-side logs.
+  attack_scenario: KYC onboarding debug log prints the user's date of birth.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, dob, kyc]
+
+- id: LH-PII-005
+  title: Physical address exposed near PII label
+  category: pii
+  severity: low
+  confidence: 72
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:street_?address|home_?address|billing_?address|shipping_?address|postal_?address)\b["'']?\s*[:=]\s*["'']?([^"''\r\n}]{6,80})'
+    capture_group: 1
+    keywords: [street_address, home_address, billing_address, shipping_address, postal_address]
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 2}
+  description: A physical street or billing address was recorded in logcat.
+  impact: Exposes sensitive residential or delivery locations of app users.
+  remediation: Redact address fields from checkout, delivery, and profile logs.
+  attack_scenario: Checkout response dump logs the customer's shipping address.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, address]
+
+- id: LH-PII-006
+  title: Credit or debit card number (PAN) exposed
+  category: pii
+  severity: critical
+  confidence: 88
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: detector
+    detector: credit_card_luhn
+  validators: [not_placeholder, not_masked, luhn]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 4}
+  description: A payment card primary account number (PAN) passing card prefix structure was found in logcat.
+  impact: Violates PCI-DSS and enables payment card fraud if recovered from logs or bugreports.
+  remediation: Never log raw card numbers; tokenize card details via PCI-compliant SDKs before logging.
+  attack_scenario: Payment form or gateway request logs print the unmasked credit card number.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [pci, card, financial]
+
+- id: LH-PII-007
+  title: Payment card CVV/CVC exposed near card context
+  category: pii
+  severity: critical
+  confidence: 88
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '(?i)\b(?:cvv2?|cvc2?|security_?code|cid)\b["'']?\s*[:=]\s*["'']?([0-9]{3,4})\b'
+      - '(?i)\b(?:card|pan|expir|visa|mastercard|amex|payment)\b'
+    capture_group: 1
+    keywords: [cvv, cvc, cvv2, cvc2]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 0, keep_suffix: 0, full_mask: true}
+  description: A payment card CVV/CVC security code was logged alongside card payment context.
+  impact: Storing or logging CVV/CVC is strictly prohibited by PCI-DSS and enables card-not-present fraud.
+  remediation: Immediately remove CVV/CVC from all DTO logging, crash dumps, and HTTP logs.
+  attack_scenario: Payment checkout logs reveal card number and CVV together.
+  references:
+    - https://cwe.mitre.org/data/definitions/312.html
+  tags: [pci, cvv, financial]
+
+- id: LH-PII-008
+  title: Payment card expiry date exposed near card context
+  category: pii
+  severity: medium
+  confidence: 78
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '(?i)\b(?:exp_?(?:date|month|year)|expiry|expiration)\b["'']?\s*[:=]\s*["'']?([0-9]{2}/[0-9]{2,4}|[0-9]{4}-[0-9]{2})\b'
+      - '(?i)\b(?:card|pan|cvv|payment)\b'
+    capture_group: 1
+    keywords: [expiry, expiration, exp_date]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 0, keep_suffix: 0, full_mask: true}
+  description: A payment card expiration date was logged near card payment attributes.
+  impact: Combined with card number or holder data, card expiry facilitates fraudulent transactions.
+  remediation: Exclude card expiry fields from client logging.
+  attack_scenario: Card tokenization log prints card expiry date alongside card details.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [pci, card, financial]
+
+- id: LH-PII-009
+  title: Bank account number exposed near label
+  category: pii
+  severity: high
+  confidence: 80
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:account_?no|account_?number|acct_?num|bank_?account)\b["'']?\s*[:=]\s*["'']?([0-9]{8,18})\b'
+    capture_group: 1
+    keywords: [account_no, account_number, acct_num, bank_account]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 4}
+  description: A bank account number was written to logcat next to an account label.
+  impact: Exposes sensitive customer financial account identifiers.
+  remediation: Mask bank account numbers (e.g., last 4 digits only) before logging.
+  attack_scenario: Fund transfer debug log prints full source and beneficiary bank account numbers.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [financial, banking]
+
+- id: LH-PII-010
+  title: Indian IFSC bank routing code exposed
+  category: pii
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '\b([A-Z]{4}0[A-Z0-9]{6})\b'
+      - '(?i)\b(?:ifsc|bank|branch|neft|rtgs|imps|account)\b'
+    capture_group: 1
+    keywords: [ifsc, neft, rtgs, imps, bank, branch]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 2}
+  description: An Indian Financial System Code (IFSC) was logged alongside banking context.
+  impact: Discloses bank branch routing metadata linked to customer accounts.
+  remediation: Omit beneficiary bank metadata from release logs.
+  attack_scenario: Beneficiary transfer log prints account number and IFSC code.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [financial, ifsc, india]
+
+- id: LH-PII-011
+  title: International Bank Account Number (IBAN) exposed
+  category: pii
+  severity: high
+  confidence: 85
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b([A-Z]{2}[0-9]{2}[A-Z0-9]{11,30})\b'
+    capture_group: 1
+  validators: [not_placeholder, iban_mod97]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 4}
+  description: An International Bank Account Number (IBAN) was found in logcat.
+  impact: Exposes customer international banking identifiers to local log readers.
+  remediation: Mask IBAN strings prior to logging or remove financial payload logging.
+  attack_scenario: SEPA transfer logs expose full customer IBANs.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [financial, iban]
+
+- id: LH-PII-012
+  title: UPI ID / Virtual Payment Address (VPA) exposed
+  category: pii
+  severity: medium
+  confidence: 80
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b([a-z0-9._-]{2,64}@(?:okaxis|okhdfcbank|okicici|oksbi|ybl|ibl|axl|paytm|upi|apl|sbi|icici|hdfcbank|axisbank|kotak|pingpay|airtel|jio|fbl|indus|barodampay))\b'
+    capture_group: 1
+    keywords: ['@']
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 2, keep_suffix: 4}
+  description: A Unified Payments Interface (UPI) Virtual Payment Address was logged.
+  impact: Leaks user payment handles and can reveal linked mobile/banking identities.
+  remediation: Avoid logging UPI VPAs in transaction debug logs.
+  attack_scenario: UPI collect or intent payment log prints payer and payee VPAs.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [financial, upi, india]
+
+- id: LH-PII-013
+  title: SWIFT/BIC code exposed near banking context
+  category: pii
+  severity: low
+  confidence: 75
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '\b([A-Z]{6}[A-Z2-9][A-NP-Z0-9](?:[A-Z0-9]{3})?)\b'
+      - '(?i)\b(?:swift|bic|wire|iban|routing)\b'
+    capture_group: 1
+    keywords: [swift, bic, wire, iban]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 2}
+  description: A SWIFT/BIC bank identifier appeared in banking log context.
+  impact: Reveals institutional routing details associated with user financial transfers.
+  remediation: Suppress wire-transfer metadata from client logs.
+  attack_scenario: International transfer screen logs SWIFT/BIC and IBAN together.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [financial, swift]
+
+- id: LH-PII-014
+  title: Indian Aadhaar number exposed in log
+  category: pii
+  severity: high
+  confidence: 84
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '\b([2-9][0-9]{3}[\s-]?[0-9]{4}[\s-]?[0-9]{4})\b'
+      - '(?i)\b(?:aadhaar|aadhar|uidai|kyc|ekyc)\b'
+    capture_group: 1
+    keywords: [aadhaar, aadhar, uidai, kyc, ekyc]
+  validators: [not_placeholder, verhoeff]
+  context_lines: 3
+  mask: {keep_prefix: 0, keep_suffix: 4}
+  description: A 12-digit Indian Aadhaar identifier was found in logcat alongside KYC/Aadhaar context.
+  impact: Severe statutory and privacy exposure of government-issued national identity numbers.
+  remediation: Never log Aadhaar numbers; use tokenized VIDs or redact immediately before any logging.
+  attack_scenario: eKYC verification log outputs the full 12-digit Aadhaar number in cleartext.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, national-id, aadhaar, india]
+
+- id: LH-PII-015
+  title: Indian PAN card number exposed in log
+  category: pii
+  severity: high
+  confidence: 86
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '\b([A-Z]{5}[0-9]{4}[A-Z])\b'
+      - '(?i)\b(?:pan|pancard|pan_?no|tax_?id|kyc|income_?tax)\b'
+    capture_group: 1
+    keywords: [pan, kyc, tax_id]
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 2}
+  description: An Indian Permanent Account Number (PAN) was logged alongside KYC/tax context.
+  impact: Exposes tax and financial identity numbers to unauthorized log readers.
+  remediation: Mask PAN identifiers or omit KYC documents from client logs.
+  attack_scenario: Onboarding KYC log captures the user's PAN card number.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, national-id, pan, india]
+
+- id: LH-PII-016
+  title: US Social Security Number (SSN) exposed in log
+  category: pii
+  severity: critical
+  confidence: 86
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '\b([0-9]{3}-[0-9]{2}-[0-9]{4})\b'
+      - '(?i)\b(?:ssn|social_?security|tin|tax_?id|kyc)\b'
+    capture_group: 1
+    keywords: [ssn, social_security, social security, tin]
+  validators: [not_placeholder, ssn_valid]
+  context_lines: 3
+  mask: {keep_prefix: 0, keep_suffix: 4}
+  description: A formatted US Social Security Number was logged alongside identity context.
+  impact: Critical identity-theft exposure of government-issued SSNs.
+  remediation: Never transmit or log unredacted SSNs in client debug output.
+  attack_scenario: Tax or credit-check payload logged during onboarding exposes SSN.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, national-id, ssn, us]
+
+- id: LH-PII-017
+  title: Passport or driving licence number exposed near label
+  category: pii
+  severity: high
+  confidence: 80
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:passport_?(?:no|num|number)|driving_?licen[cs]e|driver_?licen[cs]e|dl_?no)\b["'']?\s*[:=]\s*["'']?([A-Z0-9-]{6,20})\b'
+    capture_group: 1
+    keywords: [passport, driving_licen, driver_licen, dl_no]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 2}
+  description: A passport or driving licence number was logged near an identity document label.
+  impact: Exposes government-issued identity document numbers in logcat.
+  remediation: Strip document numbers from KYC and verification logs.
+  attack_scenario: Verification SDK logs parsed OCR document numbers from ID scans.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, passport, driving-licence]
+
+- id: LH-PII-018
+  title: Precise GPS coordinates exposed in log
+  category: pii
+  severity: medium
+  confidence: 78
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:lat(?:itude)?|gps|location)\b["'']?\s*[:=]\s*["'']?(-?(?:[1-8]?[0-9]\.[0-9]{4,}|90\.0{4,}))[,;\s]+(?:lon(?:gitude)?|lng)\b["'']?\s*[:=]\s*["'']?(-?(?:1[0-7][0-9]|[1-9]?[0-9])\.[0-9]{4,})'
+    capture_group: 0
+    keywords: [lat, gps, location]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 8, keep_suffix: 3}
+  description: High-precision GPS latitude/longitude coordinates were logged to logcat.
+  impact: Allows tracking the user's real-time or historical physical location.
+  remediation: Avoid logging precise device coordinates; coarsen or disable location logging in release builds.
+  attack_scenario: Location service or analytics SDK writes exact lat/lng coordinates to logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, location, gps]
+
+- id: LH-PII-019
+  title: Device IMEI, IMSI, or ICCID exposed in log
+  category: pii
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:imei|imsi|iccid|sim_?serial)\b["'']?\s*[:=]\s*["'']?([0-9]{14,22})\b'
+    capture_group: 1
+    keywords: [imei, imsi, iccid, sim_serial]
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: Persistent hardware or SIM identifiers (IMEI/IMSI/ICCID) were logged to logcat.
+  impact: Enables cross-app device fingerprinting and subscriber tracking.
+  remediation: Replace hardware/SIM identifiers with scoped app instance IDs and stop logging them.
+  attack_scenario: Device-binding module logs the device IMEI and SIM ICCID on startup.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [pii, device-id, imei]
+
+- id: LH-PII-020
+  title: Hardware MAC address, Android ID, or GAID exposed
+  category: pii
+  severity: low
+  confidence: 80
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:android_?id|gaid|advertising_?id|ad_?id|mac_?addr(?:ess)?|wifi_?mac|bssid)\b["'']?\s*[:=]\s*["'']?([0-9a-fA-F:.-]{8,36})'
+    capture_group: 1
+    keywords: [android_id, gaid, advertising_id, mac_addr, wifi_mac, bssid]
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 2}
+  description: Device tracking identifiers (Android ID, GAID, or MAC/BSSID) were logged.
+  impact: Facilitates persistent device tracking across resets or applications.
+  remediation: Avoid logging device identifiers and advertising IDs in production builds.
+  attack_scenario: Attribution SDK logs GAID and Wi-Fi BSSID during initialization.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [pii, device-id, tracking]
+
+- id: LH-PII-021
+  title: Healthcare or medical (PHI) record identifier exposed
+  category: pii
+  severity: high
+  confidence: 78
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:patient_?id|mrn|medical_?record|diagnosis|prescription|blood_?group|icd_?10)\b["'']?\s*[:=]\s*["'']?([^"''\r\n}]{2,64})'
+    capture_group: 0
+    keywords: [patient_id, mrn, medical_record, diagnosis, prescription, blood_group, icd_10]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 12, keep_suffix: 2}
+  description: Protected Health Information (PHI) attributes were logged to logcat.
+  impact: Discloses sensitive medical diagnoses, prescriptions, or patient identifiers.
+  remediation: Strictly exclude clinical and patient fields from client-side diagnostic logs.
+  attack_scenario: Telehealth app logs patient diagnosis and MRN in API response trace.
+  references:
+    - https://cwe.mitre.org/data/definitions/359.html
+  tags: [pii, phi, healthcare]
+
+- id: LH-PII-022
+  title: SMS body, contact book, or clipboard content logged
+  category: pii
+  severity: high
+  confidence: 80
+  cwe: [CWE-532, CWE-359]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:sms_?body|received_?sms|clipboard_?(?:text|content|data)|contact_?(?:name|list|entry))\b["'']?\s*[:=]\s*["'']?([^"''\r\n}]{4,100})'
+    capture_group: 1
+    keywords: [sms_body, received_sms, clipboard, contact_name, contact_list]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: User SMS messages, contact entries, or clipboard contents were printed to logcat.
+  impact: Clipboard and SMS logs frequently leak OTPs, private messages, or copied passwords.
+  remediation: Never log raw clipboard contents, SMS bodies, or contact book records.
+  attack_scenario: Clipboard listener or SMS retriever logs the full message body containing sensitive data.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [pii, sms, clipboard, contacts]

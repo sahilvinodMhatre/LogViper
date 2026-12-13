@@ -1,0 +1,189 @@
+# LogViper Crash & Exception Leakage Rules (Section 5.7)
+
+- id: LH-CRASH-001
+  title: Fatal Java/Kotlin exception in AndroidRuntime
+  category: crash
+  severity: medium
+  confidence: 90
+  cwe: [CWE-209, CWE-532]
+  masvs: [MASVS-CODE-2, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(FATAL EXCEPTION:\s*[^\r\n]+)'
+    capture_group: 1
+    keywords: ['FATAL EXCEPTION:']
+  context_lines: 5
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: An unhandled fatal exception crashed an application thread in AndroidRuntime.
+  impact: Crash dumps frequently leak internal class hierarchies, state variables, and partial payloads in logcat.
+  remediation: Handle edge-case exceptions gracefully and ensure release crash handlers avoid dumping sensitive state.
+  attack_scenario: Malformed input triggers a fatal uncaught exception revealing class paths and internal state.
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [crash, fatal-exception]
+
+- id: LH-CRASH-002
+  title: Native crash (SIGSEGV/SIGABRT/SIGBUS) tombstone or DEBUG backtrace
+  category: crash
+  severity: high
+  confidence: 90
+  cwe: [CWE-119, CWE-209]
+  masvs: [MASVS-CODE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(signal\s+\d+\s+\(SIG(?:SEGV|ABRT|BUS|ILL|FPE)\),\s*code\s+\d+[^\r\n]*)'
+    capture_group: 1
+    keywords: [sigsegv, sigabrt, sigbus, sigill, sigfpe]
+  context_lines: 5
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: A native C/C++ memory-safety crash signal and fault address was recorded in logcat or a tombstone.
+  impact: Native crashes (`SIGSEGV`, `SIGABRT`, `SIGBUS`) indicate memory corruption risks and expose register/library maps.
+  remediation: Fix native memory safety bugs, compile with `-fstack-protector-strong` / CFI, and strip debug symbols.
+  attack_scenario: Crafted input causes a native `.so` library crash exposing register dumps and memory addresses.
+  references:
+    - https://cwe.mitre.org/data/definitions/119.html
+  tags: [crash, native, tombstone]
+
+- id: LH-CRASH-003
+  title: Application Not Responding (ANR) trace captured
+  category: crash
+  severity: low
+  confidence: 86
+  cwe: [CWE-400, CWE-209]
+  masvs: [MASVS-CODE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(ANR in\s+[A-Za-z0-9._-]+|----- pid \d+ at \d{4}-\d{2}-\d{2})'
+    capture_group: 1
+    keywords: [anr in , '----- pid ']
+  context_lines: 4
+  mask: {keep_prefix: 24, keep_suffix: 4}
+  description: An Application Not Responding (ANR) event or thread dump trace was recorded.
+  impact: ANR traces dump active thread call stacks across the process, aiding reverse engineering and DoS analysis.
+  remediation: Move blocking I/O and cryptographic operations off the main UI thread.
+  attack_scenario: Main-thread deadlock produces an ANR trace revealing active classes and lock holders.
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [crash, anr]
+
+- id: LH-CRASH-004
+  title: NullPointerException on authentication or session object
+  category: crash
+  severity: medium
+  confidence: 82
+  cwe: [CWE-476, CWE-209]
+  masvs: [MASVS-CODE-2, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '(NullPointerException[^\r\n]{0,120})'
+      - '(?i)\b(?:auth|token|session|user|credential|login|biometric|wallet)\b'
+    capture_group: 1
+    keywords: [nullpointerexception]
+  context_lines: 3
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: A NullPointerException occurred while dereferencing authentication or session objects.
+  impact: Null-state crashes in auth flows often indicate missing token/session validation and expose auth class names.
+  remediation: Add explicit null/state validation around session and auth objects prior to dereferencing.
+  attack_scenario: Bypassing login screen via exported activity triggers NPE on missing auth token object.
+  references:
+    - https://cwe.mitre.org/data/definitions/476.html
+  tags: [crash, npe, auth-logic]
+
+- id: LH-CRASH-005
+  title: JSONException disclosing raw server payload
+  category: crash
+  severity: medium
+  confidence: 84
+  cwe: [CWE-209, CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '((?:org\.json\.JSONException|JsonSyntaxException|SerializationException):\s*[^\r\n]{10,200})'
+    capture_group: 1
+    keywords: [jsonexception, jsonsyntaxexception, serializationexception]
+  context_lines: 3
+  mask: {keep_prefix: 26, keep_suffix: 6}
+  description: A JSON parsing exception printed the raw malformed or unexpected server payload into logcat.
+  impact: Exception messages embed server response fragments, field schemas, and user/account values.
+  remediation: Catch parsing exceptions without logging the raw JSON input string.
+  attack_scenario: "Unexpected API response causes `org.json.JSONException: Value ...` exposing server fields."
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [crash, json, exception]
+
+- id: LH-CRASH-006
+  title: NumberFormatException disclosing tampered input value
+  category: crash
+  severity: low
+  confidence: 82
+  cwe: [CWE-209, CWE-20]
+  masvs: [MASVS-CODE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(NumberFormatException:\s*For input string:\s*"[^"]{1,100}")'
+    capture_group: 1
+    keywords: [numberformatexception]
+  context_lines: 2
+  mask: {keep_prefix: 24, keep_suffix: 4}
+  description: A NumberFormatException logged the exact untrusted input string being parsed.
+  impact: Indicates missing input validation on Intent extras, deep links, or API fields, and leaks parsed values.
+  remediation: Validate numeric inputs safely using `toIntOrNull()` / bounds checks before parsing.
+  attack_scenario: Deep-link integer parameter tampering triggers NumberFormatException revealing internal parser logic.
+  references:
+    - https://cwe.mitre.org/data/definitions/20.html
+  tags: [crash, input-validation]
+
+- id: LH-CRASH-007
+  title: SQLite or Room database exception revealing query structure
+  category: crash
+  severity: medium
+  confidence: 84
+  cwe: [CWE-209, CWE-89]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(SQLite(?:Exception|ConstraintException|DatatypeMismatchException):\s*[^\r\n]{8,200})'
+    capture_group: 1
+    keywords: [sqliteexception, sqliteconstraintexception, sqlitedatatypemismatchexception]
+  context_lines: 3
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: A SQLite exception disclosed database table, column, constraint, or syntax error details.
+  impact: Reveals local database schema and indicates potential unparameterized query or constraint issues.
+  remediation: Use parameterized queries (`?` bindings) and suppress raw SQLite exception messages from logs.
+  attack_scenario: Special character in ContentProvider query triggers SQLiteException revealing table names.
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [crash, sqlite, exception]
+
+- id: LH-CRASH-008
+  title: Input-validation or IllegalStateException revealing backend logic
+  category: crash
+  severity: low
+  confidence: 78
+  cwe: [CWE-209]
+  masvs: [MASVS-CODE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '((?:IllegalArgumentException|IllegalStateException|SecurityException):\s*[^\r\n]{8,180})'
+    capture_group: 1
+    keywords: [illegalargumentexception, illegalstateexception, securityexception]
+  where:
+    tags_exclude: [InteractionJankMonitor, DisplayPowerController2]
+  context_lines: 2
+  mask: {keep_prefix: 24, keep_suffix: 4}
+  description: A runtime validation or security exception logged detailed state-machine error text.
+  impact: Reveals internal preconditions, state transitions, and security checks to local observers.
+  remediation: Log generic error codes rather than detailed validation state messages in release builds.
+  attack_scenario: Out-of-order API call triggers IllegalStateException revealing expected workflow sequence.
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [crash, validation, exception]

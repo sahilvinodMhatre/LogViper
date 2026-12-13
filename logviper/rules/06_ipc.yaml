@@ -1,0 +1,281 @@
+# LogViper IPC, Component & WebView Leakage Rules (Section 5.6)
+
+- id: LH-IPC-001
+  title: Activity launch Intent with sensitive extras or data URI
+  category: ipc
+  severity: medium
+  confidence: 80
+  cwe: [CWE-532, CWE-927]
+  masvs: [MASVS-PLATFORM-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0024]
+  match:
+    type: regex
+    pattern: '(?i)(Intent\s*\{[^\r\n]{0,200}(?:dat=|extras|Bundle\[)[^\r\n]{0,200}\}|START\s+u\d+\s+\{[^\r\n]{0,200}(?:dat=|extras|Bundle\[)[^\r\n]{0,200}\})'
+    capture_group: 1
+    keywords: ['intent {', 'start u0 ']
+  context_lines: 2
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: Android Intent launch details (action, component, flags, data URI, or extras) were logged.
+  impact: Reveals exported component entry points, intent structures, and potentially sensitive extra values.
+  remediation: Avoid passing sensitive data in Intent extras/URIs and suppress Intent serialization in logs.
+  attack_scenario: ActivityTaskManager logs an Intent containing sensitive deep-link query parameters or tokens.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0024/
+  tags: [ipc, intent]
+
+- id: LH-IPC-002
+  title: Deep link or custom URL scheme payload logged
+  category: ipc
+  severity: medium
+  confidence: 80
+  cwe: [CWE-532, CWE-939]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0028]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:deep_?link|app_?link|custom_?scheme|intent_?uri)\b["'']?\s*[:=]\s*["'']?([a-z][a-z0-9+.-]{1,20}://[^\s"'']+)'
+    capture_group: 1
+    keywords: [deep_link, applink, app_link, custom_scheme, intent_uri]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 6}
+  description: A deep link or custom URI scheme payload was logged during intent handling.
+  impact: Exposes deep-link routing parameters, OAuth callbacks, or internal navigation routes.
+  remediation: Validate deep links strictly, prefer verified App Links, and avoid logging raw deep-link URIs.
+  attack_scenario: Deep-link router logs incoming custom scheme URL containing auth or payment parameters.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0028/
+  tags: [ipc, deeplink]
+
+- id: LH-IPC-003
+  title: Android App Links verification status logged
+  category: ipc
+  severity: info
+  confidence: 78
+  cwe: [CWE-200]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0028]
+  match:
+    type: regex
+    pattern: '(?i)(IntentFilterIntentSvc|SingleHostAsyncVerifier|DomainVerification[^\r\n]{0,80}|assetlinks\.json[^\r\n]{0,80})'
+    capture_group: 0
+    keywords: [intentfilterintentsvc, singlehostasyncverifier, domainverification, assetlinks.json]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: App Links domain verification results or failures appeared in logcat.
+  impact: Failed domain verification allows malicious apps to intercept HTTPS links meant for the target app.
+  remediation: Ensure `/.well-known/assetlinks.json` is valid and `android:autoVerify="true"` succeeds.
+  attack_scenario: Logcat reveals App Link domain verification failure for a sensitive callback host.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [ipc, applinks]
+
+- id: LH-IPC-004
+  title: Broadcast, sticky broadcast, or PendingIntent payload logged
+  category: ipc
+  severity: medium
+  confidence: 78
+  cwe: [CWE-927, CWE-532]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0025]
+  match:
+    type: regex
+    pattern: '(?i)\b(sendBroadcast\s*\([^\r\n]{4,120}|sendStickyBroadcast\s*\([^\r\n]{4,120}|PendingIntent\.(?:getActivity|getService|getBroadcast)\s*\(|onReceive\s*\([^\r\n]{4,120})'
+    capture_group: 0
+    keywords: [sendbroadcast, sendstickybroadcast, pendingintent, onreceive]
+  where:
+    tags_exclude: [dvm_lock_sample]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: Broadcast transmission, sticky broadcast, or PendingIntent details were logged.
+  impact: Unprotected or sticky broadcasts and mutable PendingIntents can leak or allow hijacking of IPC data.
+  remediation: Use explicit Intents, immutable PendingIntents (`FLAG_IMMUTABLE`), and avoid sticky broadcasts.
+  attack_scenario: Broadcast receiver logs sensitive extras received over an implicit broadcast.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0025/
+  tags: [ipc, broadcast, pendingintent]
+
+- id: LH-IPC-005
+  title: ContentProvider URI or SQL query logged
+  category: ipc
+  severity: medium
+  confidence: 80
+  cwe: [CWE-532, CWE-926]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0026]
+  match:
+    type: regex
+    pattern: '(content://[A-Za-z0-9._-]+(?:/[^\s"'']*)?)'
+    capture_group: 1
+    keywords: [content://]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 6}
+  description: A ContentProvider `content://` URI was logged to logcat.
+  impact: Reveals ContentProvider authorities, paths, and IDs that may be tested for exported/SQLi flaws.
+  remediation: Restrict ContentProvider exports and avoid logging `content://` URIs with sensitive IDs.
+  attack_scenario: App logs `content://com.app.provider/users/42` during profile lookup.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0026/
+  tags: [ipc, contentprovider]
+
+- id: LH-IPC-006
+  title: IPC Permission Denial revealing exported component and protection
+  category: ipc
+  severity: medium
+  confidence: 86
+  cwe: [CWE-200, CWE-276]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0024]
+  match:
+    type: regex
+    pattern: '(Permission Denial:\s*[^\r\n]{8,180})'
+    capture_group: 1
+    keywords: ['Permission Denial:']
+  context_lines: 2
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: System server logged an Android `Permission Denial:` event naming a component and required permission.
+  impact: Reveals protected component names, UIDs, and exact permission names required to interact with them.
+  remediation: Audit exported components in AndroidManifest.xml and enforce signature-level permissions where needed.
+  attack_scenario: Component access attempt logs exact component and permission name in ActivityManager.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [ipc, permission-denial]
+
+- id: LH-IPC-007
+  title: Bound Service, Messenger, or AIDL interface call logged
+  category: ipc
+  severity: low
+  confidence: 75
+  cwe: [CWE-532, CWE-926]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0024]
+  match:
+    type: regex
+    pattern: '(?i)\b(bindService\s*\(|onServiceConnected\s*\(|Messenger\.send|Stub\.asInterface|\bI[A-Z][A-Za-z0-9]{2,}\.(?:Stub|Default)\b)'
+    capture_group: 1
+    keywords: [bindservice, onserviceconnected, messenger.send, stub.asinterface, .stub, .default]
+  where:
+    tags_exclude: [servicemanager, vold, init, dvm_lock_sample, HealthServiceWrapperAidl, UsbPortManager]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: Service binding, Messenger, or AIDL IPC call details were logged.
+  impact: Exposes internal bound service interfaces and cross-process IPC invocation points.
+  remediation: Verify caller UID/signature in bound services and remove IPC debug logs.
+  attack_scenario: Service binder logs AIDL interface names and parameters in logcat.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [ipc, service, aidl]
+
+- id: LH-IPC-008
+  title: WebView URL load or file:// URI exposure
+  category: ipc
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532, CWE-749]
+  masvs: [MASVS-PLATFORM-2]
+  mastg_ref: [MASTG-TEST-0030]
+  match:
+    type: regex
+    pattern: '(?i)(?:WebView[^\r\n]{0,60}(?:loadUrl|shouldOverrideUrlLoading)\s*[:(]\s*["'']?([^\s"'')]+)|loadUrl\(["'']?(file:///[^\s"'')]+))'
+    capture_group: 0
+    keywords: [webview, loadurl, shouldoverrideurlloading, file:///]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 6}
+  description: A WebView loaded URL (including `file://` local paths or query parameters) was logged.
+  impact: Exposes WebView navigation URLs, embedded auth tokens, or local `file://` access patterns.
+  remediation: Disable `setAllowFileAccess`, validate WebView URLs against an allowlist, and omit URLs from logs.
+  attack_scenario: WebView logs `loadUrl("file:///data/data/com.app/files/local.html?token=...")`.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0030/
+  tags: [ipc, webview]
+
+- id: LH-IPC-009
+  title: WebView console.log / onConsoleMessage output leaked to logcat
+  category: ipc
+  severity: medium
+  confidence: 85
+  cwe: [CWE-532]
+  masvs: [MASVS-PLATFORM-2, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0030]
+  match:
+    type: regex
+    pattern: '(?i)(onConsoleMessage|\[INFO:CONSOLE\(\d+\)\]|chromium[^\r\n]{0,30}CONSOLE)'
+    capture_group: 0
+    keywords: [onconsolemessage, 'info:console', chromium]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 6}
+  description: JavaScript `console.log` output from an embedded WebView was forwarded to Android logcat.
+  impact: Web pages running in WebView often log auth tokens, user data, or bridge arguments to the JS console.
+  remediation: Override `WebChromeClient.onConsoleMessage` in release builds to suppress forwarding JS console logs.
+  attack_scenario: Embedded checkout WebView prints JavaScript `console.log(sessionToken)` into logcat.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [ipc, webview, console]
+
+- id: LH-IPC-010
+  title: WebView addJavascriptInterface JS bridge call logged
+  category: ipc
+  severity: high
+  confidence: 84
+  cwe: [CWE-749, CWE-532]
+  masvs: [MASVS-PLATFORM-2]
+  mastg_ref: [MASTG-TEST-0031]
+  match:
+    type: regex
+    pattern: '(?i)\b(addJavascriptInterface|@JavascriptInterface|JsBridge[^\r\n]{0,80})\b'
+    capture_group: 0
+    keywords: [addjavascriptinterface, javascriptinterface, jsbridge]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: WebView JavaScript bridge (`addJavascriptInterface`) registration or invocation was logged.
+  impact: Exposes native bridge object names, callable methods, and parameters passed from untrusted web content.
+  remediation: Restrict JS bridges strictly to trusted HTTPS origins and avoid logging bridge invocations.
+  attack_scenario: Log reveals JS bridge `NativeBridge.getAuthToken()` exposed to loaded WebView pages.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0031/
+  tags: [ipc, webview, js-bridge]
+
+- id: LH-IPC-011
+  title: WebView SSL error handler or mixed-content setting logged
+  category: ipc
+  severity: high
+  confidence: 85
+  cwe: [CWE-295, CWE-319]
+  masvs: [MASVS-PLATFORM-2, MASVS-NETWORK-1]
+  mastg_ref: [MASTG-TEST-0020]
+  match:
+    type: regex
+    pattern: '(?i)\b(onReceivedSslError|SslErrorHandler\.proceed|MIXED_CONTENT_ALWAYS_ALLOW)\b'
+    capture_group: 1
+    keywords: [onreceivedsslerror, sslerrorhandler.proceed, mixed_content_always_allow]
+  context_lines: 3
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Logs indicate WebView SSL error handling (`SslErrorHandler.proceed()`) or permissive mixed-content mode.
+  impact: Proceeding on WebView SSL errors allows trivial MitM interception of WebView traffic.
+  remediation: Always call `handler.cancel()` in `onReceivedSslError` and use `MIXED_CONTENT_NEVER_ALLOW`.
+  attack_scenario: WebView logs `onReceivedSslError -> proceed()` allowing invalid TLS certificates.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [ipc, webview, tls]
+
+- id: LH-IPC-012
+  title: FileProvider URI, Share Intent, or notification content logged
+  category: ipc
+  severity: medium
+  confidence: 78
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-PLATFORM-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0024]
+  match:
+    type: regex
+    pattern: '(?i)\b(FileProvider\.getUriForFile|EXTRA_TEXT|NotificationManager[^\r\n]{0,60}(?:notify|title|text)|ACTION_SEND[^\r\n]{0,60})\b'
+    capture_group: 0
+    keywords: [fileprovider.geturiforfile, extra_text, notificationmanager, action_send]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: FileProvider URI grants, Share intent payloads, or notification text contents were logged.
+  impact: Exposes shared file paths, temporary URI grants, or sensitive push/local notification bodies (including OTPs).
+  remediation: Avoid logging notification text, share payloads, or FileProvider paths.
+  attack_scenario: Push notification handler logs notification title and body containing an OTP or transaction alert.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [ipc, fileprovider, notification, share]

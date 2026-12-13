@@ -1,0 +1,15 @@
+# Default LogViper allowlist / false-positive suppression rules.
+# Supports filtering by rule_ids, tags, packages, regex, or SHA-256 hashes.
+
+suppressions:
+  - rule_ids: ["LH-PII-001"]
+    tags: ["ExampleTag", "TestHarness"]
+    reason: "Known documentation/example tag"
+
+  - rule_ids: ["LH-AUTH-*"]
+    regex: '^(?:\*{3,}|x{3,}|<[^>]+>|REDACTED|MASKED|placeholder)$'
+    reason: "Masked or placeholder credential literal"
+
+  - rule_ids: ["LH-PII-002"]
+    regex: '^(?:000-000-0000|123-456-7890|\+1[-]?555[-]?|555-?01\d{2})'
+    reason: "Standard synthetic documentation phone number"

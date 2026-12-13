@@ -1,0 +1,487 @@
+# LogViper Authentication & Session Exposure Rules (Section 5.1)
+
+- id: LH-AUTH-001
+  title: Plaintext password in key-value or form-encoded log
+  category: authentication
+  severity: critical
+  confidence: 85
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:pass(?:word|wd|code|phrase)?|pwd|user_pass|login_pass|user_?secret|secret(?:[ _]key)?)\b["'']?\s*[:=]\s*["'']?([^\s"'',&}\]()]{3,})'
+    capture_group: 1
+    keywords: [pass, pwd, secret]
+  where:
+    levels: [V, D, I, W, E, F]
+    min_length: 3
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 1, keep_suffix: 0}
+  description: Plaintext password material was written to Android logcat output via key-value or form-encoded logging.
+  impact: Local apps with log privileges, ADB access, or device bugreports can harvest user passwords in cleartext.
+  remediation: Strip credential fields before logging and disable verbose HTTP/request logging in release builds.
+  attack_scenario: An attacker captures an adb bugreport or reads logcat over USB debugging to compromise user accounts.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [credentials, password]
+
+- id: LH-AUTH-002
+  title: Plaintext password in JSON payload
+  category: authentication
+  severity: critical
+  confidence: 90
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: json_path
+    json_keys: [password, passwd, pwd, passcode, passphrase, secret, user_password, current_password, new_password, confirm_password]
+    keywords: [password, passwd, pwd, passcode, passphrase, secret]
+  where:
+    min_length: 3
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 1, keep_suffix: 0}
+  description: A JSON request or response logged to logcat contains a populated password field.
+  impact: Anyone with access to logcat or crash/bugreport archives obtains the plaintext account password.
+  remediation: Redact sensitive JSON keys in logging interceptors and avoid serializing auth DTOs directly to logs.
+  attack_scenario: OkHttp body logging prints the JSON login request body containing the user password.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [credentials, json, password]
+
+- id: LH-AUTH-003
+  title: Username or account identifier adjacent to credentials
+  category: authentication
+  severity: medium
+  confidence: 75
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '(?i)\b(?:username|user_id|login_id|account)\b["'']?\s*[:=]\s*["'']?([^\s"'',&}\]]{3,})'
+      - '(?i)\b(?:password|passwd|pwd|pin|mpin|otp|token|secret)\b'
+    capture_group: 1
+    keywords: [username, user_id, login_id, account]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 1}
+  description: A username or login identifier is logged alongside credential or authentication keywords.
+  impact: Correlating usernames with logged credentials or tokens accelerates credential stuffing and account takeover.
+  remediation: Avoid logging user login identifiers in authentication debug statements.
+  attack_scenario: Logcat reveals both the username and session/password fields during login flow debugging.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [credentials, username]
+
+- id: LH-AUTH-004
+  title: JSON Web Token (JWT) exposed in log
+  category: authentication
+  severity: high
+  confidence: 92
+  cwe: [CWE-532, CWE-522]
+  masvs: [MASVS-STORAGE-2, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: detector
+    detector: jwt_inspector
+    keywords: [eyJ]
+  validators: [not_placeholder, jwt_valid]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: A three-segment JWT token was emitted in logcat output.
+  impact: Active JWT access or ID tokens recovered from logs allow session hijacking and unauthorized API access.
+  remediation: Mask Authorization headers and token fields before logging network traffic or auth state.
+  attack_scenario: An attacker extracts a valid JWT from adb logcat or bugreport and replays it against backend APIs.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [jwt, session, token]
+
+- id: LH-AUTH-005
+  title: HTTP Bearer token exposure
+  category: authentication
+  severity: high
+  confidence: 88
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(?:\bAuthorization\s*[:=]\s*)?\bBearer\s+([A-Za-z0-9._~+/=-]{12,})'
+    capture_group: 1
+    keywords: [bearer]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 10, keep_suffix: 4}
+  description: An HTTP Bearer authorization credential was logged in cleartext.
+  impact: Any observer with logcat or bugreport access can replay the Bearer token to impersonate the user.
+  remediation: Configure OkHttp/Retrofit logging interceptors to redact Authorization headers.
+  attack_scenario: Debug network logging writes full Authorization Bearer headers to logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [bearer, token, header]
+
+- id: LH-AUTH-006
+  title: HTTP Basic authentication header exposed
+  category: authentication
+  severity: critical
+  confidence: 90
+  cwe: [CWE-532, CWE-522]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: detector
+    detector: basic_auth_decoder
+    keywords: [basic]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: An HTTP Basic Authorization Base64 credential string was detected in logcat.
+  impact: Base64-encoded Basic credentials are trivially decoded to recover the plaintext username and password.
+  remediation: Never log Authorization headers and migrate away from static Basic credentials where possible.
+  attack_scenario: Attacker decodes the logged Basic header directly to obtain plaintext credentials.
+  references:
+    - https://cwe.mitre.org/data/definitions/522.html
+  tags: [basic-auth, credentials]
+
+- id: LH-AUTH-007
+  title: Session cookie header exposed in log
+  category: authentication
+  severity: high
+  confidence: 80
+  cwe: [CWE-532, CWE-384]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:Cookie|Set-Cookie)\s*[:=]\s*([A-Za-z0-9_.-]{2,}=[^\s;,)]+[^\r\n]*|[A-Za-z0-9+/=_-]{12,}[^\r\n]*)'
+    capture_group: 1
+    keywords: [cookie]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 6, keep_suffix: 3}
+  description: HTTP Cookie or Set-Cookie headers were written to logcat.
+  impact: Logged session cookies can be replayed by an attacker to hijack authenticated user sessions.
+  remediation: Redact Cookie and Set-Cookie headers in all HTTP and WebView logging paths.
+  attack_scenario: HTTP interceptor logs Cookie headers containing session tokens on every API call.
+  references:
+    - https://cwe.mitre.org/data/definitions/384.html
+  tags: [cookie, session]
+
+- id: LH-AUTH-008
+  title: Set-Cookie missing Secure or HttpOnly security attributes
+  category: authentication
+  severity: medium
+  confidence: 82
+  cwe: [CWE-614, CWE-1004]
+  masvs: [MASVS-NETWORK-1, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\bSet-Cookie\s*[:=]\s*(?:(?!.*;\s*Secure\b)|(?!.*;\s*HttpOnly\b))([^\r\n]{6,})'
+    capture_group: 1
+    keywords: [set-cookie]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: A logged Set-Cookie header omits Secure and/or HttpOnly protection flags.
+  impact: Cookies without Secure or HttpOnly flags are exposed to cleartext interception or WebView script access.
+  remediation: Set both Secure and HttpOnly attributes (and SameSite where applicable) on all session cookies.
+  attack_scenario: Session cookie observed in logs lacks Secure and HttpOnly attributes, increasing hijack risk.
+  references:
+    - https://cwe.mitre.org/data/definitions/614.html
+  tags: [cookie, set-cookie, flags]
+
+- id: LH-AUTH-009
+  title: OAuth authorization code exposed in log
+  category: authentication
+  severity: high
+  confidence: 84
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-AUTH-2, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(?:[?&]|["'']?\b)(?:auth_?code|authorization_code|oauth_code)["'']?\s*[:=]\s*["'']?([A-Za-z0-9._~-]{8,})'
+    capture_group: 1
+    keywords: [auth_code, authcode, authorization_code, oauth_code]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: An OAuth authorization code was printed to logcat during authentication.
+  impact: An attacker capturing the code before exchange (or without PKCE) may exchange it for access tokens.
+  remediation: Avoid logging OAuth redirect URIs, intent data strings, or authorization codes.
+  attack_scenario: Deep-link callback logging prints the full OAuth redirect URL including the authorization code.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [oauth, auth-code]
+
+- id: LH-AUTH-010
+  title: OAuth refresh token exposed in log
+  category: authentication
+  severity: critical
+  confidence: 90
+  cwe: [CWE-532, CWE-522]
+  masvs: [MASVS-STORAGE-2, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)["'']?\brefresh_?token\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9._~+/=-]{10,})'
+    capture_group: 1
+    keywords: [refresh_token, refreshtoken]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: A long-lived OAuth refresh token was logged in cleartext.
+  impact: Refresh tokens allow persistent session renewal and long-term account compromise.
+  remediation: Exclude refresh_token fields from JSON serializers, debug logs, and HTTP interceptors.
+  attack_scenario: Token refresh debug logs expose the refresh_token in ADB logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [oauth, refresh-token]
+
+- id: LH-AUTH-011
+  title: OAuth access_token or id_token exposed in log
+  category: authentication
+  severity: high
+  confidence: 88
+  cwe: [CWE-532, CWE-522]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)["'']?\b(?:access_?token|id_?token)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9._~+/=-]{10,})'
+    capture_group: 1
+    keywords: [access_token, accesstoken, id_token, idtoken]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: An OAuth access_token or id_token was written to logcat.
+  impact: Exposes active bearer credentials and identity claims to any logcat reader.
+  remediation: Redact access_token and id_token values across all logging sinks.
+  attack_scenario: OAuth token endpoint response body is logged verbatim during login.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [oauth, access-token, id-token]
+
+- id: LH-AUTH-012
+  title: OAuth client_secret exposed in log
+  category: authentication
+  severity: critical
+  confidence: 92
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2, MASVS-AUTH-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)["'']?\bclient_?secret\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9._~+/=-]{8,})'
+    capture_group: 1
+    keywords: [client_secret, clientsecret]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: An OAuth client_secret was logged in cleartext.
+  impact: Compromises OAuth client authentication and enables impersonation of the mobile client.
+  remediation: Use public clients with PKCE instead of embedding client_secret, and never log client secrets.
+  attack_scenario: Token exchange log prints client_id and client_secret in form-encoded parameters.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [oauth, client-secret]
+
+- id: LH-AUTH-013
+  title: One-Time Password (OTP) or verification code exposed
+  category: authentication
+  severity: critical
+  confidence: 86
+  cwe: [CWE-532, CWE-287]
+  masvs: [MASVS-STORAGE-2, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:otp|one_?time_?pass(?:word)?|verification_?code|security_?code|passcode)\b["'']?\s*[:=]\s*["'']?([0-9]{4,8})\b'
+    capture_group: 1
+    keywords: [otp, verification_code, verification code, security_code, security code, passcode]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 1, keep_suffix: 1}
+  description: A numeric OTP or verification code (4-8 digits) was written to logcat.
+  impact: Bypasses multi-factor authentication or SMS/email verification if read from local logs.
+  remediation: Suppress OTP values from SMS receiver logs, API body logs, and UI validation logs.
+  attack_scenario: App logs received or submitted OTP codes for debugging during 2FA/login verification.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [otp, mfa, 2fa]
+
+- id: LH-AUTH-014
+  title: PIN or MPIN exposed in log
+  category: authentication
+  severity: critical
+  confidence: 86
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:m?pin|atm_?pin|wallet_?pin|upi_?pin)\b["'']?\s*[:=]\s*["'']?([0-9]{4,8})\b'
+    capture_group: 1
+    keywords: [pin, mpin]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 0, keep_suffix: 0, full_mask: true}
+  description: A user PIN or MPIN (4-8 digits) was logged in plaintext.
+  impact: Direct compromise of financial transactions, wallet unlocks, or device-bound authentication.
+  remediation: Never log PIN or MPIN inputs or validation payloads in any build variant.
+  attack_scenario: Banking app logs the MPIN verification request payload in logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [pin, mpin, credentials]
+
+- id: LH-AUTH-015
+  title: Password reset token or reset link exposed
+  category: authentication
+  severity: high
+  confidence: 85
+  cwe: [CWE-532, CWE-640]
+  masvs: [MASVS-STORAGE-2, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(?:reset[_-]?password[^\s"'']*[?&]token=|["'']?\breset_?token\b["'']?\s*[:=]\s*["'']?)([A-Za-z0-9._~-]{8,})'
+    capture_group: 1
+    keywords: [reset_token, reset-password, reset_password, resettoken]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: A password reset token or reset URL parameter appeared in logcat.
+  impact: Anyone observing the reset token can complete the password reset and hijack the account.
+  remediation: Redact password reset links and tokens from deep-link and API logs.
+  attack_scenario: Deep link handler logs the password reset intent URI containing the single-use token.
+  references:
+    - https://cwe.mitre.org/data/definitions/640.html
+  tags: [password-reset, token]
+
+- id: LH-AUTH-016
+  title: Biometric or authentication decision state logged
+  category: authentication
+  severity: low
+  confidence: 72
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-AUTH-3, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:authenticated\s*[:=]\s*(?:true|false)|BiometricPrompt[^\r\n]{0,40}(?:onAuthenticationSucceeded|onAuthenticationFailed|success))\b'
+    capture_group: 0
+    keywords: [authenticated, biometricprompt, onauthenticationsucceeded]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: Application logs explicit biometric or authentication outcome callbacks.
+  impact: Reveals internal authentication state transitions and assists attackers with Frida/hooking target discovery.
+  remediation: Remove verbose authentication callback logging from release builds.
+  attack_scenario: Attacker observes BiometricPrompt callback tags to pinpoint exact methods to hook or bypass.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [biometric, auth-state]
+
+- id: LH-AUTH-017
+  title: Account lockout or login attempt counter disclosed
+  category: authentication
+  severity: low
+  confidence: 70
+  cwe: [CWE-532, CWE-209]
+  masvs: [MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:failed_?attempts?|remaining_?attempts?|attempts?_?left|lockout_?(?:until|count|timer)|account_?locked)\b["'']?\s*[:=]\s*["'']?([^\s"'',}]+)'
+    capture_group: 0
+    keywords: [failed_attempt, remaining_attempt, attempts_left, lockout, account_locked]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 10, keep_suffix: 2}
+  description: Authentication attempt counters or account lockout thresholds are logged.
+  impact: Exposes brute-force rate-limit thresholds and lockout state to local observers.
+  remediation: Keep rate-limiting and lockout counter details server-side and out of client logs.
+  attack_scenario: Log messages reveal remaining retry counts before lockout triggers.
+  references:
+    - https://cwe.mitre.org/data/definitions/209.html
+  tags: [lockout, brute-force]
+
+- id: LH-AUTH-018
+  title: Sensitive authentication parameter in URL query string
+  category: authentication
+  severity: high
+  confidence: 85
+  cwe: [CWE-598, CWE-532]
+  masvs: [MASVS-STORAGE-2, MASVS-NETWORK-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)https?://[^\s"'']+[?&](?:token|access_token|auth|session|session_id|password|pwd|secret)=([^&\s"'']{4,})'
+    capture_group: 1
+    keywords: [http://, https://]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 2}
+  description: A URL containing a sensitive authentication parameter in the query string was logged.
+  impact: Query string secrets leak in client logs, proxy logs, browser history, and server access logs.
+  remediation: Pass credentials and tokens in Authorization headers or POST bodies, never in URL query strings.
+  attack_scenario: Logged GET request URL exposes the user session token in query parameters.
+  references:
+    - https://cwe.mitre.org/data/definitions/598.html
+  tags: [url, query-param, token]
+
+- id: LH-AUTH-019
+  title: Session identifier (JSESSIONID / PHPSESSID / session_id) exposed
+  category: authentication
+  severity: high
+  confidence: 84
+  cwe: [CWE-532, CWE-384]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:JSESSIONID|PHPSESSID|ASPSESSIONID|session_?id|sid)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9][A-Za-z0-9._-]{11,})'
+    capture_group: 1
+    keywords: [jsessionid, phpsessid, aspsessionid, session_id, sessionid]
+  where:
+    tags_exclude: [GrantPermissionsViewModel]
+  validators: [not_placeholder, not_masked, not_uuid]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: An active session identifier was emitted in logcat.
+  impact: Session identifiers recovered from logs enable direct session hijacking.
+  remediation: Mask session IDs in HTTP logs, crash context, and debug output.
+  attack_scenario: Session initialization log outputs JSESSIONID in plaintext.
+  references:
+    - https://cwe.mitre.org/data/definitions/384.html
+  tags: [session, session-id]
+
+- id: LH-AUTH-020
+  title: SAML assertion or security token XML/base64 logged
+  category: authentication
+  severity: high
+  confidence: 85
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2, MASVS-AUTH-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:SAMLResponse|SAMLRequest|Assertion)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9+/=<>]{20,})'
+    capture_group: 1
+    keywords: [samlresponse, samlrequest, saml]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 6, keep_suffix: 4}
+  description: A SAML request/response assertion payload was logged to logcat.
+  impact: SAML assertions often carry signed identity claims and sensitive user attributes.
+  remediation: Redact SSO/SAML payloads from WebView and network debug logs.
+  attack_scenario: Enterprise SSO WebView callback logs the full SAMLResponse token.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [saml, sso]

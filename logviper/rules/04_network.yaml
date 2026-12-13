@@ -1,0 +1,372 @@
+# LogViper Network & API Exposure Rules (Section 5.4)
+
+- id: LH-NET-001
+  title: Cleartext HTTP or internal/staging URL logged
+  category: network
+  severity: medium
+  confidence: 80
+  cwe: [CWE-319, CWE-200]
+  masvs: [MASVS-NETWORK-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0019]
+  match:
+    type: detector
+    detector: url_classifier
+    keywords: [http://, https://]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 6}
+  description: Logcat contains a cleartext http:// URL or an internal, localhost, RFC1918, or staging/dev/UAT endpoint.
+  impact: Cleartext traffic enables MitM interception; non-prod/internal URLs reveal internal infrastructure and test environments.
+  remediation: Enforce HTTPS everywhere via network_security_config and strip staging/dev endpoints from release builds.
+  attack_scenario: Attacker discovers internal UAT API base URLs or cleartext endpoints from ADB logs.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-NETWORK/MASTG-TEST-0019/
+  tags: [network, url, cleartext, staging]
+
+- id: LH-NET-002
+  title: OkHttp HttpLoggingInterceptor full body or header dump
+  category: network
+  severity: medium
+  confidence: 88
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(--> (?:GET|POST|PUT|DELETE|PATCH)\s+https?://[^\r\n]+|<-- \d{3}\s+[^\r\n]+|--> END (?:GET|POST|PUT|DELETE|PATCH))'
+    capture_group: 0
+    keywords: ['--> ', '<-- ']
+  context_lines: 3
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: OkHttp HttpLoggingInterceptor is actively logging HTTP requests and responses.
+  impact: Full HTTP interceptor logging routinely leaks auth tokens, PII, cookies, and API payloads into logcat.
+  remediation: Guard HttpLoggingInterceptor.Level.BODY behind BuildConfig.DEBUG and redact sensitive headers.
+  attack_scenario: Release APK retains OkHttp Level.BODY logging, exposing every API request and response.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [network, okhttp, http-body]
+
+- id: LH-NET-003
+  title: Retrofit, Volley, Cronet, or Apollo HTTP debug trace
+  category: network
+  severity: low
+  confidence: 76
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:Retrofit|Volley|Cronet|ApolloClient|gRPC)\b[^\r\n]{0,80}\b(?:request|response|headers|payload|body)\b'
+    capture_group: 0
+    keywords: [retrofit, volley, cronet, apolloclient, grpc]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 6}
+  description: Network client library (Retrofit, Volley, Cronet, Apollo, or gRPC) is emitting verbose request/response details.
+  impact: Reveals API endpoints, headers, and serialized payloads in device logs.
+  remediation: Disable verbose transport logging in release builds.
+  attack_scenario: GraphQL or REST client logs full serialized operations and headers to logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [network, api-client]
+
+- id: LH-NET-004
+  title: Custom signing or device-binding HTTP header exposed
+  category: network
+  severity: high
+  confidence: 84
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2, MASVS-NETWORK-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(X-(?:Signature|HMAC|Auth-Token|Device-Id|Device-Fingerprint|App-Key|Client-Secret|Request-Sign)|Signature)\s*[:=]\s*([^\s\r\n,;]{8,})'
+    capture_group: 0
+    keywords: [x-signature, x-hmac, x-auth-token, x-device-id, x-device-fingerprint, x-app-key, x-request-sign]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: Custom request-signing or device-binding security headers were written to logcat.
+  impact: Exposes anti-tamper signing outputs and device-binding parameters used to authenticate API requests.
+  remediation: Redact custom security headers from HTTP logging interceptors.
+  attack_scenario: Attacker observes X-Signature and X-Device-Id values to reverse-engineer request signing.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [network, headers, signing]
+
+- id: LH-NET-005
+  title: API key or secret exposed in URL query string
+  category: network
+  severity: high
+  confidence: 86
+  cwe: [CWE-598, CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)https?://[^\s"'']+[?&](?:api_?key|apikey|key|client_secret|sig|signature|authkey)=([^&\s"'']{6,})'
+    capture_group: 1
+    keywords: [http://, https://]
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: A URL query string contains an API key, signature, or secret parameter.
+  impact: Query parameters leak in client logs, proxy caches, and backend access logs.
+  remediation: Transmit API keys in request headers rather than URL query parameters.
+  attack_scenario: Logged GET request exposes the backend api_key in the URL query string.
+  references:
+    - https://cwe.mitre.org/data/definitions/598.html
+  tags: [network, url, api-key]
+
+- id: LH-NET-006
+  title: TLS handshake or certificate validation exception logged
+  category: network
+  severity: medium
+  confidence: 82
+  cwe: [CWE-295, CWE-209]
+  masvs: [MASVS-NETWORK-1]
+  mastg_ref: [MASTG-TEST-0020]
+  match:
+    type: regex
+    pattern: '(?i)\b(SSLHandshakeException|CertPathValidatorException|SSLPeerUnverifiedException|Trust anchor for certification path not found)\b'
+    capture_group: 1
+    keywords: [sslhandshakeexception, certpathvalidatorexception, sslpeerunverifiedexception, trust anchor]
+  context_lines: 3
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: TLS handshake or X.509 certificate path validation failure was logged.
+  impact: Indicates TLS trust failures, expired certs, or MitM interception diagnostics exposed in logs.
+  remediation: Handle TLS failures gracefully without dumping internal hostnames and trust chain details.
+  attack_scenario: Logs reveal exact TLS validation failures during certificate pinning or proxy testing.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-NETWORK/MASTG-TEST-0020/
+  tags: [network, tls, ssl]
+
+- id: LH-NET-007
+  title: Certificate pinning failure or TrustManager bypass message
+  category: network
+  severity: high
+  confidence: 88
+  cwe: [CWE-295, CWE-532]
+  masvs: [MASVS-NETWORK-2]
+  mastg_ref: [MASTG-TEST-0021]
+  match:
+    type: regex
+    pattern: '(?i)\b(Certificate pinning failure|Pin verification failed|TrustAllCerts|AllowAllHostnameVerifier|checkServerTrusted[^\r\n]{0,40}bypass|network_security_config)\b'
+    capture_group: 1
+    keywords: [certificate pinning, pin verification, trustallcerts, allowallhostnameverifier, checkservertrusted, network_security_config]
+  context_lines: 3
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: Certificate pinning failure, pinning pin hashes, or insecure TrustManager bypass messages appeared in logcat.
+  impact: Discloses pinned SPKI hashes or confirms an insecure trust-all TLS configuration.
+  remediation: Remove TrustAll/HostnameVerifier bypasses and avoid logging pinned certificate hashes or bypass logic.
+  attack_scenario: Pinning failure log prints expected vs actual SPKI SHA-256 pin hashes, aiding bypass.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-NETWORK/MASTG-TEST-0021/
+  tags: [network, pinning, tls]
+
+- id: LH-NET-008
+  title: Proxy, VPN, or MITM detection message logged
+  category: network
+  severity: info
+  confidence: 78
+  cwe: [CWE-200, CWE-532]
+  masvs: [MASVS-RESILIENCE-1]
+  mastg_ref: [MASTG-TEST-0045]
+  match:
+    type: regex
+    pattern: '(?i)\b(proxy[ _]?detected|http\.proxyHost|vpn[ _]?(?:active|detected|connected)|mitm[ _]?detected|tun0|ppp0)\b'
+    capture_group: 1
+    keywords: [proxy_detected, proxy detected, http.proxyhost, vpn_detected, vpn active, mitm, tun0]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: Application logged network proxy, VPN interface, or MITM detection telemetry.
+  impact: Reveals exact anti-interception checks performed by the app to security analysts or attackers.
+  remediation: Suppress anti-tamper and proxy-detection diagnostic messages in production logs.
+  attack_scenario: Attacker reads logcat to identify why the app blocks traffic when Burp/VPN is active.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [network, proxy, vpn, mitm]
+
+- id: LH-NET-009
+  title: GraphQL query, mutation, or introspection payload logged
+  category: network
+  severity: low
+  confidence: 78
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(__schema|__type\b|"operationName"\s*:\s*"[^"]+"|"query"\s*:\s*"(?:query|mutation)\s+[^"]{4,})'
+    capture_group: 1
+    keywords: [__schema, operationname, '"query"']
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: A GraphQL query, mutation, or schema introspection payload was written to logcat.
+  impact: Reveals backend GraphQL schema types, field names, and operation parameters.
+  remediation: Disable GraphQL client payload logging and server introspection in production.
+  attack_scenario: Apollo client logs full GraphQL queries and variables to logcat.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [network, graphql]
+
+- id: LH-NET-010
+  title: SOAP XML envelope logged in logcat
+  category: network
+  severity: low
+  confidence: 80
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(<(?:soap|soapenv):Envelope\b[^>]*>)'
+    capture_group: 1
+    keywords: [envelope]
+  context_lines: 3
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: A SOAP XML envelope was logged to logcat.
+  impact: SOAP envelopes often embed WS-Security credentials, PII, or backend service schemas.
+  remediation: Omit SOAP request/response XML dumps from production logs.
+  attack_scenario: Legacy enterprise SOAP client logs entire XML envelopes containing auth tokens.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [network, soap, xml]
+
+- id: LH-NET-011
+  title: WebSocket frame or endpoint URL logged
+  category: network
+  severity: low
+  confidence: 76
+  cwe: [CWE-532, CWE-319]
+  masvs: [MASVS-STORAGE-2, MASVS-NETWORK-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(wss?://[^\s"'']+|WebSocket[^\r\n]{0,40}(?:onMessage|send|frame)\s*[:=]\s*[^\r\n]{4,})'
+    capture_group: 1
+    keywords: [ws://, wss://, websocket]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: A WebSocket endpoint URL (`ws://`/`wss://`) or message frame payload was logged.
+  impact: Unencrypted `ws://` exposes traffic to MitM; logged frames can leak live session messages or tokens.
+  remediation: Use `wss://` exclusively and suppress WebSocket message payload logging in release builds.
+  attack_scenario: Real-time chat/trading WebSocket logs full inbound frames and auth handshakes.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [network, websocket]
+
+- id: LH-NET-012
+  title: MQTT broker URL, topic, or credentials logged
+  category: network
+  severity: medium
+  confidence: 80
+  cwe: [CWE-532, CWE-319]
+  masvs: [MASVS-STORAGE-2, MASVS-NETWORK-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(mqtts?://[^\s"'']+|MqttConnectOptions[^\r\n]{0,80}|mqtt[ _]?(?:topic|username|password)\s*[:=]\s*[^\s"'',}]+)'
+    capture_group: 1
+    keywords: [mqtt://, mqtts://, mqttconnectoptions, mqtt_topic, mqtt_password, mqtt_username]
+  context_lines: 2
+  mask: {keep_prefix: 14, keep_suffix: 4}
+  description: MQTT broker connection options, topics, or credentials appeared in logcat.
+  impact: Exposes IoT/messaging broker topics and authentication credentials.
+  remediation: Use TLS (`mqtts://`/`ssl://`) and avoid logging MQTT credentials or private topic names.
+  attack_scenario: IoT companion app logs MQTT broker URL, topic hierarchy, and client credentials.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [network, mqtt]
+
+- id: LH-NET-013
+  title: Non-production environment host or subdomain exposed
+  category: network
+  severity: medium
+  confidence: 78
+  cwe: [CWE-200, CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b([a-z0-9.-]*\b(?:staging|uat|sandbox|preprod|dev-api|api-dev|qa)\b[a-z0-9.-]*\.[a-z]{2,12})\b'
+    capture_group: 1
+    keywords: [staging, uat, sandbox, preprod, dev-api, api-dev]
+  context_lines: 2
+  mask: {keep_prefix: 10, keep_suffix: 4}
+  description: A staging, UAT, QA, or development domain name was logged by the application.
+  impact: Non-production hosts frequently have weaker authentication, debug endpoints, or looser rate limits.
+  remediation: Strip development/staging endpoint references from release configurations and logs.
+  attack_scenario: Attacker pivots to an exposed `uat-api.company.com` endpoint discovered in logs.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [network, staging, recon]
+
+- id: LH-NET-014
+  title: Private RFC1918 IP address or localhost endpoint logged
+  category: network
+  severity: low
+  confidence: 76
+  cwe: [CWE-200, CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b((?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1)(?::\d{2,5})?)\b'
+    capture_group: 1
+    keywords: ['10.', '172.', '192.168.', '127.0.0.1']
+  validators: [not_version_string]
+  context_lines: 2
+  mask: {keep_prefix: 7, keep_suffix: 2}
+  description: A private RFC1918 or loopback IP address was logged in logcat.
+  impact: Discloses internal network topology, local daemon ports, or developer workstation IPs.
+  remediation: Remove internal debug IPs and local server configurations from release builds.
+  attack_scenario: App attempts to connect to a leftover developer 192.168.x.x backend or local socket port.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [network, internal-ip]
+
+- id: LH-NET-015
+  title: Third-party analytics or attribution endpoint logged
+  category: network
+  severity: info
+  confidence: 75
+  cwe: [CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)https?://([a-z0-9.-]*(?:appsflyer|adjust\.com|branch\.io|mixpanel|segment\.io|amplitude\.com|clevertap|moengage|app-measurement\.com|crashlytics|sentry\.io)[a-z0-9.-]*)'
+    capture_group: 1
+    keywords: [appsflyer, adjust.com, branch.io, mixpanel, segment.io, amplitude.com, clevertap, moengage, app-measurement.com, crashlytics, sentry.io]
+  context_lines: 1
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: Log output records outbound communication to third-party analytics, crash, or attribution domains.
+  impact: Aids third-party data-flow mapping and identifies external SDK telemetry destinations.
+  remediation: Audit third-party endpoints for privacy compliance and minimize telemetry logging.
+  attack_scenario: Network inventory built from logs identifies analytics endpoints receiving user metadata.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [network, third-party, analytics]
+
+- id: LH-NET-016
+  title: Network response JSON payload logged verbatim
+  category: network
+  severity: medium
+  confidence: 75
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:response_?body|raw_?response|api_?response|server_?response)\b["'']?\s*[:=]\s*(\{[^\r\n]{10,}\})'
+    capture_group: 1
+    keywords: [response_body, raw_response, api_response, server_response]
+  context_lines: 2
+  mask: {keep_prefix: 15, keep_suffix: 5}
+  description: A raw JSON server response body was logged verbatim to logcat.
+  impact: Server responses frequently include PII, entitlements, session metadata, and internal error details.
+  remediation: Avoid logging raw API response bodies in production builds.
+  attack_scenario: Network layer logs the complete user profile or transaction response JSON.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [network, response-body]

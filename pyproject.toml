@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "logviper"
+version = "0.1.0"
+description = "LogViper: Advanced Android Logcat Security Analyzer for authorized mobile security assessments"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "LogViper Security Team" }
+]
+keywords = ["android", "logcat", "security", "mobile", "pentest", "owasp", "masvs", "mastg"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    "PyYAML>=6.0",
+    "rich>=13.0",
+    "jinja2>=3.1",
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+fast = ["pyahocorasick>=2.0"]
+crypto = ["cryptography>=42.0"]
+dev = ["pytest>=8.0"]
+all = ["pyahocorasick>=2.0", "cryptography>=42.0", "pytest>=8.0"]
+
+[project.scripts]
+logviper = "logviper.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["logviper*"]
+
+[tool.setuptools.package-data]
+logviper = ["rules/*.yaml", "report/templates/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-v"

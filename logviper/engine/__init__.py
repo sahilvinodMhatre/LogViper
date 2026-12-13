@@ -1,0 +1,81 @@
+"""Detection engine (rule loader, matchers, validators, entropy, detectors, plugin API)."""
+
+from logviper.engine.context import PendingEvidence, StreamingContextTracker
+from logviper.engine.detectors import DetectorHit, build_detector_registry, classify_url
+from logviper.engine.entropy import EntropyMatch, find_high_entropy_tokens, shannon_entropy
+from logviper.engine.matcher import (
+    CompiledRule,
+    KeywordPrefilter,
+    RuleEngine,
+    extract_json_values,
+    extract_url_query_params,
+)
+from logviper.engine.plugin_api import PluginManager, PluginRegistry
+from logviper.engine.rule_loader import (
+    BUILTIN_RULES_DIR,
+    LintIssue,
+    RuleLintResult,
+    check_pattern_redos,
+    compile_regex_flags,
+    generate_rule_skeleton,
+    lint_rules,
+    load_rules,
+)
+from logviper.engine.validators import (
+    JwtAnalysis,
+    adjust_confidence,
+    build_validator_registry,
+    classify_ip,
+    decode_jwt,
+    detect_card_brand,
+    is_valid_crypto_key_length,
+    is_valid_iban,
+    is_valid_jwt_structure,
+    is_valid_luhn,
+    is_valid_pan,
+    is_valid_ssn,
+    is_valid_verhoeff,
+    not_uuid,
+    not_version_string,
+)
+
+__all__ = [
+    "BUILTIN_RULES_DIR",
+    "CompiledRule",
+    "DetectorHit",
+    "EntropyMatch",
+    "JwtAnalysis",
+    "KeywordPrefilter",
+    "LintIssue",
+    "PendingEvidence",
+    "PluginManager",
+    "PluginRegistry",
+    "RuleEngine",
+    "RuleLintResult",
+    "StreamingContextTracker",
+    "adjust_confidence",
+    "build_detector_registry",
+    "build_validator_registry",
+    "check_pattern_redos",
+    "classify_ip",
+    "classify_url",
+    "compile_regex_flags",
+    "decode_jwt",
+    "detect_card_brand",
+    "extract_json_values",
+    "extract_url_query_params",
+    "find_high_entropy_tokens",
+    "generate_rule_skeleton",
+    "is_valid_crypto_key_length",
+    "is_valid_iban",
+    "is_valid_jwt_structure",
+    "is_valid_luhn",
+    "is_valid_pan",
+    "is_valid_ssn",
+    "is_valid_verhoeff",
+    "lint_rules",
+    "load_rules",
+    "not_uuid",
+    "not_version_string",
+    "shannon_entropy",
+]

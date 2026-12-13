@@ -1,0 +1,186 @@
+# LogViper Third-Party SDK Leakage Rules (Section 5.8)
+
+- id: LH-SDK-001
+  title: Firebase Cloud Messaging (FCM) registration token exposed
+  category: sdk
+  severity: medium
+  confidence: 86
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:fcm_?token|firebase_?token|onNewToken|push_?token|device_?token)\b["'']?\s*[:=(]\s*["'']?([A-Za-z0-9_-]{20,}:[A-Za-z0-9_-]{30,}|[A-Za-z0-9._-]{32,})'
+    capture_group: 1
+    keywords: [fcm_token, fcmtoken, firebase_token, onnewtoken, push_token, device_token]
+  validators: [not_placeholder, not_masked]
+  context_lines: 2
+  mask: {keep_prefix: 8, keep_suffix: 4}
+  description: A Firebase Cloud Messaging (FCM) or push registration token was logged to logcat.
+  impact: Exposes push notification addressing tokens and device-registration correlation identifiers.
+  remediation: Avoid logging FCM registration tokens in `FirebaseMessagingService.onNewToken()`.
+  attack_scenario: App prints the full FCM device registration token at every startup.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [sdk, firebase, fcm]
+
+- id: LH-SDK-002
+  title: Firebase or Crashlytics debug mode / user identifier logged
+  category: sdk
+  severity: low
+  confidence: 80
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(FirebaseCrashlytics[^\r\n]{0,80}(?:setUserId|setCustomKey)|FA-SVC[^\r\n]{0,80}(?:Logging enabled|Event)|FirebaseApp[^\r\n]{0,60}initialized)'
+    capture_group: 1
+    keywords: [firebasecrashlytics, fa-svc, firebaseapp]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Firebase Analytics or Crashlytics debug telemetry or user identifiers appeared in logcat.
+  impact: Reveals user IDs and analytics events emitted to third-party crash/analytics pipelines.
+  remediation: Disable `adb shell setprop debug.firebase.analytics.app` debug flags and avoid setting PII as Crashlytics user IDs.
+  attack_scenario: Crashlytics debug log prints user email or account ID set via `setUserId()`.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [sdk, firebase, crashlytics]
+
+- id: LH-SDK-003
+  title: AppsFlyer, Adjust, or Branch attribution SDK key or debug log
+  category: sdk
+  severity: low
+  confidence: 82
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(AppsFlyer(?:Lib)?|Adjust(?:Config)?|Branch(?:SDK)?)\b[^\r\n]{0,100}(?:devKey|appToken|branch_?key|setDebugLog|LogLevel\.VERBOSE|event|cuid)\b[^\r\n]{0,80}'
+    capture_group: 0
+    keywords: [appsflyer, adjust, branch]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Mobile attribution SDK (AppsFlyer, Adjust, or Branch) is logging initialization keys, user IDs, or debug events.
+  impact: Exposes SDK dev keys, custom user IDs, and behavioral tracking payloads.
+  remediation: Disable SDK debug/verbose logging flags (`setDebugLog(false)`) in release builds.
+  attack_scenario: AppsFlyerLib verbose logging prints the developer key and user conversion events.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [sdk, attribution]
+
+- id: LH-SDK-004
+  title: Mixpanel, Segment, or Amplitude analytics token/event logged
+  category: sdk
+  severity: low
+  confidence: 80
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(MixpanelAPI|Segment|Amplitude(?:Client)?)\b[^\r\n]{0,100}(?:token|writeKey|apiKey|track|identify|userId|event)\b[^\r\n]{0,80}'
+    capture_group: 0
+    keywords: [mixpanel, segment, amplitude]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Analytics SDK (Mixpanel, Segment, or Amplitude) logged project keys, identity calls, or tracked events.
+  impact: Discloses project write keys and user event properties containing potential PII.
+  remediation: Turn off analytics debug logging in production and scrub PII from event properties.
+  attack_scenario: Mixpanel debug mode prints `identify` payloads containing user properties.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [sdk, analytics]
+
+- id: LH-SDK-005
+  title: CleverTap, MoEngage, OneSignal, or WebEngage SDK leakage
+  category: sdk
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(CleverTap(?:API)?|MoEngage|OneSignal|WebEngage)\b[^\r\n]{0,100}(?:accountId|token|appId|push|profile|identity|email|phone|setDebugLevel)\b[^\r\n]{0,80}'
+    capture_group: 0
+    keywords: [clevertap, moengage, onesignal, webengage]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Customer engagement SDK (CleverTap, MoEngage, OneSignal, or WebEngage) logged credentials, profile data, or debug info.
+  impact: Engagement SDK debug logs often expose user profile attributes, phone/email, and push tokens.
+  remediation: Set engagement SDK log level to `OFF` / `NONE` in release builds.
+  attack_scenario: CleverTap `setDebugLevel(3)` left active in release logs full user profile sync payloads.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [sdk, engagement, push]
+
+- id: LH-SDK-006
+  title: Facebook SDK or Google Ads SDK debug/access token logged
+  category: sdk
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(FacebookSdk|GraphRequest|MobileAds|AdMob|fb_?access_?token)\b[^\r\n]{0,100}(?:token|appId|loggingBehavior|isDebugEnabled|adUnit)\b[^\r\n]{0,80}'
+    capture_group: 0
+    keywords: [facebooksdk, graphrequest, mobileads, admob, fb_access_token]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Facebook SDK or Google Ads SDK logged debug flags, tokens, or Graph API details.
+  impact: Exposes social login tokens or ad/tracking identifiers in logcat.
+  remediation: Disable `FacebookSdk.setIsDebugEnabled(true)` and remove token logging in release builds.
+  attack_scenario: Facebook SDK LoggingBehavior.REQUESTS logs GraphRequest access tokens.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [sdk, facebook, ads]
+
+- id: LH-SDK-007
+  title: Third-party SDK initialization key or verbose mode flag logged
+  category: sdk
+  severity: low
+  confidence: 78
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(sdk_?(?:key|secret|token)|setVerboseLogging|enableDebugLogging|setLogLevel\s*\(\s*(?:VERBOSE|DEBUG))\b[^\r\n]{0,80}'
+    capture_group: 0
+    keywords: [sdk_key, sdk_secret, sdk_token, setverboselogging, enabledebuglogging, setloglevel]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: A third-party SDK initialization key or verbose logging toggle was observed in logs.
+  impact: Verbose third-party SDK modes frequently emit user events, device IDs, and API keys.
+  remediation: Ensure all third-party SDK log levels are gated on `BuildConfig.DEBUG`.
+  attack_scenario: Release app initializes analytics SDK with `enableDebugLogging(true)`.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [sdk, verbose]
+
+- id: LH-SDK-008
+  title: Sentry or Bugsnag DSN / error-reporting key exposed
+  category: sdk
+  severity: medium
+  confidence: 88
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(https://[0-9a-f]{24,64}@[a-z0-9.-]*sentry\.io/\d+|\bbugsnag_?api_?key\s*[:=]\s*[0-9a-f]{32}\b)'
+    capture_group: 1
+    keywords: [sentry.io, bugsnag]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 4}
+  description: A Sentry DSN or Bugsnag API key was logged to logcat.
+  impact: Allows third parties to flood the crash-reporting project or spoof telemetry events.
+  remediation: Suppress crash-reporting SDK initialization URLs and keys from logcat.
+  attack_scenario: Crash reporter init logs the full Sentry DSN including project secret key.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [sdk, sentry, bugsnag]

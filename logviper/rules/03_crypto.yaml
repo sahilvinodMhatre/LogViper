@@ -1,0 +1,435 @@
+# LogViper Cryptographic & Secrets Exposure Rules (Section 5.3)
+
+- id: LH-CRYPTO-001
+  title: PEM private key material exposed in log
+  category: crypto
+  severity: critical
+  confidence: 96
+  cwe: [CWE-532, CWE-321]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(-----BEGIN\s+(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----)'
+    capture_group: 1
+    keywords: [private key]
+  context_lines: 4
+  mask: {keep_prefix: 12, keep_suffix: 6}
+  description: A PEM-formatted private key header or block was logged to logcat.
+  impact: Full compromise of asymmetric signing, TLS identity, or decryption private keys.
+  remediation: Never serialize private key PEMs into logs; store keys strictly in Android Keystore.
+  attack_scenario: Key generation or TLS client-cert loading logs the PEM private key during setup.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [crypto, private-key]
+
+- id: LH-CRYPTO-002
+  title: Keystore, PKCS12, or JKS password exposed
+  category: crypto
+  severity: critical
+  confidence: 90
+  cwe: [CWE-532, CWE-522]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:keystore_?pass(?:word)?|pkcs12_?pass(?:word)?|p12_?pass(?:word)?|jks_?pass(?:word)?|bks_?pass(?:word)?|key_?pass(?:word)?)\b["'']?\s*[:=]\s*["'']?([^\s"'',&}]{3,})'
+    capture_group: 1
+    keywords: [keystore, pkcs12, p12_pass, jks_pass, bks_pass, key_pass]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 1, keep_suffix: 0}
+  description: A keystore or certificate container password was written to logcat.
+  impact: Allows extracting private keys or trusted key material from bundled PKCS12/JKS/BKS files.
+  remediation: Avoid hardcoding or logging keystore passwords; use Android Keystore without exportable keys.
+  attack_scenario: Keystore initialization log outputs the PKCS12 passphrase in cleartext.
+  references:
+    - https://cwe.mitre.org/data/definitions/522.html
+  tags: [crypto, keystore]
+
+- id: LH-CRYPTO-003
+  title: Symmetric AES/RSA key material exposed in log
+  category: crypto
+  severity: critical
+  confidence: 88
+  cwe: [CWE-532, CWE-321]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:aes_?key|enc(?:ryption)?_?key|dec(?:ryption)?_?key|hmac_?key|master_?key|SecretKeySpec)\b["'']?\s*[:=(]\s*["'']?([A-Za-z0-9+/=_-]{16,}|[0-9a-fA-F]{16,})'
+    capture_group: 1
+    keywords: [aes_key, enc_key, encryption_key, decryption_key, hmac_key, master_key, secretkeyspec]
+  validators: [not_placeholder, not_masked, crypto_key_length]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 3}
+  description: Hex or Base64 symmetric/cryptographic key material with standard key byte length was logged.
+  impact: Enables decryption of locally stored or network-encrypted payloads.
+  remediation: Never log raw byte arrays or encoded keys passed to SecretKeySpec.
+  attack_scenario: Crypto utility prints the derived AES-256 key in hex during encryption debugging.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [crypto, aes, key]
+
+- id: LH-CRYPTO-004
+  title: Cryptographic IV or salt exposed in log
+  category: crypto
+  severity: high
+  confidence: 82
+  cwe: [CWE-532, CWE-329]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:aes_?iv|cipher_?iv|iv_?(?:hex|b64|bytes)?|kdf_?salt|pbkdf2_?salt)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9+/=_-]{12,}|[0-9a-fA-F]{16,})'
+    capture_group: 1
+    keywords: [aes_iv, cipher_iv, iv_hex, iv_b64, kdf_salt, pbkdf2_salt]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 2}
+  description: An initialization vector (IV) or key-derivation salt was logged to logcat.
+  impact: Exposes cryptographic parameters and reveals whether static IVs or weak salts are reused.
+  remediation: Remove IV, nonce, and salt debug logging from cryptographic helpers.
+  attack_scenario: Encryption wrapper logs IV and key derivation parameters on every request.
+  references:
+    - https://cwe.mitre.org/data/definitions/329.html
+  tags: [crypto, iv, salt]
+
+- id: LH-CRYPTO-005
+  title: Cipher plaintext or ciphertext logged near crypto API
+  category: crypto
+  severity: high
+  confidence: 82
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: multi
+    patterns:
+      - '(?i)\b(?:plaintext|plain_?text|decrypted|before_?encrypt)\b["'']?\s*[:=]\s*["'']?([^\r\n]{4,120})'
+      - '(?i)\b(?:Cipher|doFinal|SecretKeySpec|MessageDigest|AES|RSA)\b'
+    capture_group: 1
+    keywords: [plaintext, plain_text, decrypted, before_encrypt]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 2}
+  description: Cleartext pre-encryption or post-decryption data was logged near cryptographic operations.
+  impact: Defeats application-layer encryption by exposing plaintext directly in logcat.
+  remediation: Never log plaintext or decrypted buffers in crypto wrappers.
+  attack_scenario: App encrypts payload with AES/GCM before sending, but logs plaintext right before doFinal().
+  references:
+    - https://cwe.mitre.org/data/definitions/312.html
+  tags: [crypto, plaintext]
+
+- id: LH-CRYPTO-006
+  title: AWS Access Key ID (AKIA/ASIA) exposed
+  category: crypto
+  severity: critical
+  confidence: 95
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b((?:AKIA|ASIA)[0-9A-Z]{16})\b'
+    capture_group: 1
+    keywords: [AKIA, ASIA]
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 6, keep_suffix: 4}
+  description: An AWS IAM Access Key ID (AKIA/ASIA) was logged in logcat.
+  impact: Enables unauthorized access to AWS resources when paired with the secret access key.
+  remediation: Use Cognito/STS short-lived credentials instead of static IAM keys and remove all credential logging.
+  attack_scenario: S3 upload debug logging prints AWS access key credentials.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, aws, cloud]
+
+- id: LH-CRYPTO-007
+  title: AWS Secret Access Key exposed near AWS context
+  category: crypto
+  severity: critical
+  confidence: 92
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:aws_?secret_?(?:access_?)?key|secretAccessKey)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9/+=]{40})\b'
+    capture_group: 1
+    keywords: [aws_secret, secretaccesskey]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 4, keep_suffix: 4}
+  description: A 40-character AWS Secret Access Key was exposed in logcat.
+  impact: Full compromise of the associated AWS IAM principal permissions.
+  remediation: Rotate the exposed AWS key immediately and remove client-side static credentials.
+  attack_scenario: Mobile AWS SDK debug log prints both AccessKeyId and SecretAccessKey.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, aws, cloud]
+
+- id: LH-CRYPTO-008
+  title: Google Cloud / Firebase API Key (AIza) exposed
+  category: crypto
+  severity: medium
+  confidence: 92
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b(AIza[0-9A-Za-z_-]{35})\b'
+    capture_group: 1
+    keywords: [AIza]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 6, keep_suffix: 4}
+  description: A Google Cloud / Maps / Firebase API key (`AIza...`) was logged to logcat.
+  impact: Unrestricted Google API keys allow quota abuse, billing charges, or Firebase enumeration.
+  remediation: Restrict API keys by Android package/SHA-1 signature and avoid logging API keys.
+  attack_scenario: Maps or Firebase initialization logs print the Google API key.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, gcp, firebase]
+
+- id: LH-CRYPTO-009
+  title: Firebase Realtime Database URL or server key exposed
+  category: crypto
+  severity: high
+  confidence: 86
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(https://[a-z0-9-]+\.firebaseio\.com[^\s"'']*|\bAAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{100,}\b)'
+    capture_group: 1
+    keywords: [firebaseio.com, AAAA]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: A Firebase Realtime Database URL or legacy FCM server key was logged.
+  impact: Facilitates probing for misconfigured Firebase DB rules (`/.json`) or unauthorized push notifications.
+  remediation: Enforce strict Firebase security rules, migrate off legacy FCM server keys, and stop logging them.
+  attack_scenario: Attacker extracts the firebaseio.com URL from logs and tests unauthenticated reads.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [secrets, firebase, cloud]
+
+- id: LH-CRYPTO-010
+  title: GitHub or GitLab personal/OAuth token exposed
+  category: crypto
+  severity: critical
+  confidence: 95
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b(gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,})\b'
+    capture_group: 1
+    keywords: [ghp_, gho_, ghu_, ghs_, ghr_, github_pat_, glpat-]
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 6, keep_suffix: 4}
+  description: A GitHub or GitLab access token was detected in logcat.
+  impact: Unauthorized access to source code repositories, CI secrets, or release pipelines.
+  remediation: Revoke the token immediately and remove source-control credentials from mobile code.
+  attack_scenario: Build or feedback integration logs an embedded GitHub PAT.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, github, gitlab]
+
+- id: LH-CRYPTO-011
+  title: Stripe or Razorpay live/test secret API key exposed
+  category: crypto
+  severity: critical
+  confidence: 95
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{16,}|rzp_(?:live|test)_[0-9a-zA-Z]{12,})\b'
+    capture_group: 1
+    keywords: [sk_live_, sk_test_, rk_live_, rk_test_, rzp_live_, rzp_test_]
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 8, keep_suffix: 4}
+  description: A Stripe or Razorpay payment gateway secret/API key was logged to logcat.
+  impact: Secret payment keys allow unauthorized refunds, customer data access, or payment manipulation.
+  remediation: Keep payment secret keys strictly on the backend; rotate compromised keys immediately.
+  attack_scenario: Payment checkout logs print the Razorpay or Stripe secret key.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, payment, stripe, razorpay]
+
+- id: LH-CRYPTO-012
+  title: Slack, Twilio, or SendGrid secret token exposed
+  category: crypto
+  severity: critical
+  confidence: 94
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b(xox[baprs]-[0-9A-Za-z-]{16,}|SK[0-9a-fA-F]{32}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})\b'
+    capture_group: 1
+    keywords: [xoxb-, xoxp-, xoxa-, xoxr-, xoxs-, SG., SK]
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 6, keep_suffix: 4}
+  description: A Slack, Twilio, or SendGrid API secret token was exposed in logcat.
+  impact: Allows attackers to send unauthorized emails/SMS, access workspace messages, or abuse billing.
+  remediation: Move third-party messaging credentials server-side and revoke exposed tokens.
+  attack_scenario: Notification or crash-reporting helper logs a SendGrid or Slack webhook/bot token.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, slack, twilio, sendgrid]
+
+- id: LH-CRYPTO-013
+  title: Azure storage connection string or SAS key exposed
+  category: crypto
+  severity: critical
+  confidence: 92
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(AccountKey=[A-Za-z0-9+/=]{32,}|DefaultEndpointsProtocol=https?;AccountName=[^\s;]+;AccountKey=[^\s;]+|[?&]sig=[A-Za-z0-9%+/=]{20,})'
+    capture_group: 1
+    keywords: [accountkey=, defaultendpointsprotocol=, '&sig=', '?sig=']
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: An Azure Storage AccountKey or Shared Access Signature (SAS) token was logged.
+  impact: Enables unauthorized read/write access to Azure Storage blobs, tables, or queues.
+  remediation: Issue short-lived least-privilege SAS tokens from the backend and exclude them from logs.
+  attack_scenario: Blob upload log prints the full Azure SAS signed URL or connection string.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, azure, cloud]
+
+- id: LH-CRYPTO-014
+  title: Mapbox or PayPal secret/access token exposed
+  category: crypto
+  severity: high
+  confidence: 88
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '\b((?:pk|sk)\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}|access_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32})\b'
+    capture_group: 1
+    keywords: [pk.eyJ, sk.eyJ, access_token$production$]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 8, keep_suffix: 4}
+  description: A Mapbox token or PayPal access token was written to logcat.
+  impact: Exposes service tokens enabling quota abuse or unauthorized API calls.
+  remediation: Restrict public tokens and keep secret tokens off client devices and logs.
+  attack_scenario: Map SDK or PayPal checkout prints its token during initialization.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [secrets, mapbox, paypal]
+
+- id: LH-CRYPTO-015
+  title: Generic API key or secret parameter exposed in log
+  category: crypto
+  severity: high
+  confidence: 78
+  cwe: [CWE-532, CWE-798]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:api_?key|x-api-key|app_?secret|signing_?secret|webhook_?secret|private_?key)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9._~+/=-]{12,})'
+    capture_group: 1
+    keywords: [api_key, apikey, x-api-key, app_secret, signing_secret, webhook_secret, private_key]
+  validators: [not_placeholder, not_masked, not_uuid]
+  context_lines: 3
+  mask: {keep_prefix: 3, keep_suffix: 3}
+  description: A named API key or application secret value was emitted in logcat.
+  impact: Enables impersonation of the mobile client or unauthorized backend API usage.
+  remediation: Redact API key headers and secret configuration fields from all logs.
+  attack_scenario: HTTP interceptor logs the x-api-key request header in plaintext.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [secrets, api-key]
+
+- id: LH-CRYPTO-016
+  title: High-entropy secret string near sensitive keyword
+  category: crypto
+  severity: medium
+  confidence: 74
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: entropy
+    entropy_threshold: 3.9
+    keywords: [secret, token, credential, api_key, apikey, signing, hmac]
+  where:
+    min_length: 20
+  validators: [not_placeholder, not_masked, not_uuid, not_version_string]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 3}
+  description: A high-entropy random-looking string appeared alongside secret-related keywords in logcat.
+  impact: Indicates likely cryptographic key, bearer token, or service credential leakage.
+  remediation: Inspect the logged token and strip secret material from diagnostic logs.
+  attack_scenario: Custom authentication or signing token with high Shannon entropy leaks in debug logs.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [secrets, entropy]
+
+- id: LH-CRYPTO-017
+  title: Weak cryptographic algorithm (MD5/SHA1/DES/ECB) disclosed
+  category: crypto
+  severity: medium
+  confidence: 78
+  cwe: [CWE-327, CWE-328, CWE-532]
+  masvs: [MASVS-CRYPTO-1]
+  mastg_ref: [MASTG-TEST-0014]
+  match:
+    type: regex
+    pattern: '(?i)\b(AES/ECB(?:/PKCS[57]Padding)?|DES(?:ede)?/(?:ECB|CBC)|Cipher\.getInstance\(["''](?:AES|DES|RC4)["'']\)|MessageDigest\.getInstance\(["''](?:MD5|SHA-?1)["'']\)|HmacMD5)\b'
+    capture_group: 1
+    keywords: [aes/ecb, des/, cipher.getinstance, messagedigest.getinstance, hmacmd5]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: Log output discloses use of weak or broken cryptographic primitives (MD5, SHA1, DES, or AES-ECB).
+  impact: Weak algorithms and ECB mode allow plaintext pattern leakage, collision attacks, or brute-force recovery.
+  remediation: Upgrade to AES-256-GCM (authenticated encryption) and SHA-256/SHA-512.
+  attack_scenario: Crypto helper logs the transformation string AES/ECB/PKCS5Padding during initialization.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-CRYPTO/MASTG-TEST-0014/
+  tags: [crypto, weak-crypto]
+
+- id: LH-CRYPTO-018
+  title: Insecure PRNG (java.util.Random) or static IV disclosed
+  category: crypto
+  severity: medium
+  confidence: 76
+  cwe: [CWE-338, CWE-329]
+  masvs: [MASVS-CRYPTO-1]
+  mastg_ref: [MASTG-TEST-0015]
+  match:
+    type: regex
+    pattern: '(?i)\b(java\.util\.Random|static[ _]?iv|hardcoded[ _]?iv|zero[ _]?iv|(?:iv|nonce|salt|aes|cipher)\s*[:=]\s*["'']?0{16,32})\b'
+    capture_group: 1
+    keywords: [java.util.random, static_iv, static iv, hardcoded_iv, zero_iv, '0000000000000000']
+  where:
+    tags_exclude: [DEBUG, libc]
+  context_lines: 2
+  mask: {keep_prefix: 10, keep_suffix: 4}
+  description: Logs indicate reliance on non-cryptographic java.util.Random or static/zero IVs.
+  impact: Predictable PRNG outputs or static IVs break confidentiality and token unpredictability.
+  remediation: Use java.security.SecureRandom for all security-sensitive random values and generate unique IVs per operation.
+  attack_scenario: Security diagnostic log reports static IV reuse or java.util.Random token generation.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-CRYPTO/MASTG-TEST-0015/
+  tags: [crypto, prng, static-iv]

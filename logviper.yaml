@@ -1,0 +1,41 @@
+# LogViper Default Configuration
+# Authorized mobile application security assessment tool (passive logcat analyzer)
+
+max_line_bytes: 65536
+context_lines: 3
+min_severity: low
+only_categories: []
+exclude_categories: []
+default_year: null
+country_packs:
+  - global
+  - in
+  - us
+  - eu
+attack_vector: physical # physical | local-malware | bugreport | mdm
+adb_path: null
+unmask: true
+evidence_file: evidence_raw.jsonl
+output_dir: ./report
+output_formats:
+  - console
+  - html
+  - json
+rules_dirs: []
+plugins_dirs: []
+allowlist_path: null
+workers: 1
+
+branding:
+  client_name: "Client Assessment"
+  engagement_name: "Android Mobile Security Assessment"
+  tester_name: "Security Assessor"
+  assessment_date: null
+  tool_name: "LogViper"
+
+thresholds:
+  entropy_min_length: 16
+  entropy_threshold: 3.8
+  burst_window_seconds: 5
+  burst_min_lines: 200
+  max_decode_depth: 2

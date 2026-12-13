@@ -1,0 +1,189 @@
+# LogViper System & Device-Level Security Rules (Section 5.10)
+
+- id: LH-SYS-001
+  title: READ_LOGS permission warning or restricted log access notice
+  category: system
+  severity: info
+  confidence: 82
+  cwe: [CWE-532]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(android\.permission\.READ_LOGS|READ_LOGS[^\r\n]{0,80})'
+    capture_group: 1
+    keywords: [read_logs]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Log entry references `android.permission.READ_LOGS` permission usage or restriction warnings.
+  impact: Highlights attempts to read cross-app system logs or privilege checks around logcat buffers.
+  remediation: Avoid requesting `READ_LOGS` and assume privileged/ADB log readers can still inspect app logs.
+  attack_scenario: App or diagnostics module triggers READ_LOGS permission check logged by system_server.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [system, read-logs, permission]
+
+- id: LH-SYS-002
+  title: Runtime permission grant or denial flow logged
+  category: system
+  severity: info
+  confidence: 78
+  cwe: [CWE-200]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(onRequestPermissionsResult|checkSelfPermission|grantResults|PermissionManager[^\r\n]{0,80}(?:grant|deny|revoked))\b[^\r\n]{0,100}'
+    capture_group: 0
+    keywords: [onrequestpermissionsresult, checkselfpermission, grantresults, permissionmanager]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: Runtime dangerous permission checks, grants, or denials were recorded in logcat.
+  impact: Reveals sensitive permissions requested by the app and fallback behavior upon denial.
+  remediation: Minimize dangerous permission requests and omit permission-flow debug logs in production.
+  attack_scenario: Logcat records runtime camera/location/SMS permission grant states.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [system, permissions]
+
+- id: LH-SYS-003
+  title: SELinux AVC denial involving application or domain
+  category: system
+  severity: medium
+  confidence: 88
+  cwe: [CWE-284, CWE-200]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(avc:\s+denied\s+\{[^}]+\}[^\r\n]{10,200})'
+    capture_group: 1
+    keywords: ['avc:']
+  context_lines: 2
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: "Kernel/SELinux logged an `avc: denied` mandatory access control denial."
+  impact: Indicates attempted access to restricted sockets, device nodes, or procfs paths (e.g., during anti-root checks or IPC).
+  remediation: Remove unauthorized system/procfs probes that trigger SELinux denials.
+  attack_scenario: "App probes `/proc` or system properties triggering an `avc: denied` audit entry."
+  references:
+    - https://cwe.mitre.org/data/definitions/284.html
+  tags: [system, selinux]
+
+- id: LH-SYS-004
+  title: StrictMode policy violation (cleartext, leaked cursor, or main-thread I/O)
+  category: system
+  severity: medium
+  confidence: 88
+  cwe: [CWE-319, CWE-404]
+  masvs: [MASVS-NETWORK-1, MASVS-CODE-2]
+  mastg_ref: [MASTG-TEST-0019]
+  match:
+    type: regex
+    pattern: '(?i)(StrictMode policy violation[^\r\n]{0,160}|CleartextNetworkViolation|LeakedClosableViolation|DiskReadViolation|NetworkViolation)'
+    capture_group: 1
+    keywords: [strictmode, cleartextnetworkviolation, leakedclosableviolation, diskreadviolation, networkviolation]
+  context_lines: 3
+  mask: {keep_prefix: 24, keep_suffix: 6}
+  description: Android StrictMode detected a policy violation such as cleartext network usage, leaked cursor/stream, or main-thread disk I/O.
+  impact: CleartextNetworkViolation confirms unencrypted traffic; leaked closables cause resource exhaustion.
+  remediation: Fix cleartext traffic via HTTPS, close cursors/streams cleanly, and move disk/network I/O off the UI thread.
+  attack_scenario: StrictMode flags `CleartextNetworkViolation` when a third-party SDK sends unencrypted HTTP traffic.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [system, strictmode]
+
+- id: LH-SYS-005
+  title: Android backup or restore event involving app data
+  category: system
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532, CWE-312]
+  masvs: [MASVS-STORAGE-1]
+  mastg_ref: [MASTG-TEST-0008]
+  match:
+    type: regex
+    pattern: '(?i)(BackupManagerService[^\r\n]{0,120}|FullBackup[^\r\n]{0,80}|performBackup|onRestore\s*\([^\r\n]{0,60}|allowBackup\s*[:=]\s*true)'
+    capture_group: 0
+    keywords: [backupmanagerservice, fullbackup, performbackup, onrestore, allowbackup]
+  where:
+    tags_exclude: [SystemServiceManager, ActivityManagerTiming, SystemServerTiming, SystemServerTimingAsync, dvm_lock_sample]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: System backup or restore activity was logged for the application.
+  impact: If `android:allowBackup="true"` is enabled without exclusion rules, app data may be backed up via ADB or cloud backup.
+  remediation: Set `android:allowBackup="false"` or configure strict `fullBackupContent` / `dataExtractionRules` exclusions.
+  attack_scenario: BackupManagerService logs full backup execution of app private databases and SharedPreferences.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0008/
+  tags: [system, backup]
+
+- id: LH-SYS-006
+  title: Screenshot, screen-recording, or FLAG_SECURE state event logged
+  category: system
+  severity: low
+  confidence: 80
+  cwe: [CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0007]
+  match:
+    type: regex
+    pattern: '(?i)\b(FLAG_SECURE|MediaProjection|ScreenRecord|Screenshot[^\r\n]{0,60}(?:taken|captured|blocked)|WindowManager[^\r\n]{0,60}SECURE)\b'
+    capture_group: 0
+    keywords: [flag_secure, mediaprojection, screenrecord, screenshot]
+  where:
+    tags_exclude: [DisplayDeviceRepository, LogicalDisplayMapper]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Log output records screen-capture, MediaProjection, or `FLAG_SECURE` enforcement events.
+  impact: Reveals whether sensitive screens enforce `FLAG_SECURE` against screenshots and background app-switcher previews.
+  remediation: Apply `WindowManager.LayoutParams.FLAG_SECURE` to all sensitive activities and omit state logs.
+  attack_scenario: Screenshot event log indicates sensitive screen lacked `FLAG_SECURE` protection.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0007/
+  tags: [system, flag-secure, screenshot]
+
+- id: LH-SYS-007
+  title: Overlay (SYSTEM_ALERT_WINDOW) or AccessibilityService interaction logged
+  category: system
+  severity: medium
+  confidence: 80
+  cwe: [CWE-1021, CWE-200]
+  masvs: [MASVS-PLATFORM-1]
+  mastg_ref: [MASTG-TEST-0029]
+  match:
+    type: regex
+    pattern: '(?i)\b(AccessibilityService|AccessibilityManager|SYSTEM_ALERT_WINDOW|TYPE_APPLICATION_OVERLAY|filterTouchesWhenObscured)\b[^\r\n]{0,100}'
+    capture_group: 0
+    keywords: [accessibilityservice, accessibilitymanager, system_alert_window, type_application_overlay, filtertoucheswhenobscured]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: Accessibility service events, overlay window flags, or tapjacking protections appeared in logcat.
+  impact: Highlights tapjacking/overlay attack surfaces or accessibility-service monitoring interactions.
+  remediation: Enable `filterTouchesWhenObscured="true"` on sensitive UI controls and monitor untrusted overlays safely.
+  attack_scenario: Banking app logs AccessibilityService detection or obscured-touch warnings.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0029/
+  tags: [system, overlay, accessibility, tapjacking]
+
+- id: LH-SYS-008
+  title: Hardware Keystore, StrongBox, or biometric enrollment event logged
+  category: system
+  severity: info
+  confidence: 82
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-CRYPTO-1, MASVS-AUTH-3]
+  mastg_ref: [MASTG-TEST-0012]
+  match:
+    type: regex
+    pattern: '(?i)\b(StrongBox|Keymaster|KeyMint|isInsideSecureHardware|BiometricManager|setInvalidatedByBiometricEnrollment)\b[^\r\n]{0,100}'
+    capture_group: 0
+    keywords: [strongbox, keymaster, keymint, isinsidesecurehardware, biometricmanager, setinvalidatedbybiometricenrollment]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Hardware-backed Keystore, StrongBox, or biometric key-invalidation telemetry was logged.
+  impact: Reveals whether cryptographic keys are hardware-backed and whether biometric enrollment invalidates keys.
+  remediation: Ensure sensitive keys use StrongBox/TEE (`isInsideSecureHardware=true`) with biometric invalidation enabled, and remove debug logs.
+  attack_scenario: Crypto setup logs `isInsideSecureHardware=false` or `StrongBoxUnavailableException`.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [system, strongbox, keystore, biometric]

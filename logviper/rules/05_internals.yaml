@@ -1,0 +1,378 @@
+# LogViper Application Internals & Debug Leakage Rules (Section 5.5)
+
+- id: LH-INT-001
+  title: Verbose or debug logging active in application tags
+  category: internals
+  severity: info
+  confidence: 70
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(DEBUG_?MODE|BuildConfig\.DEBUG\s*[:=]\s*true|isDebuggable\s*[:=]\s*true|debuggable\s*[:=]\s*true)\b'
+    capture_group: 1
+    keywords: [debug_mode, buildconfig.debug, isdebuggable, debuggable]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: Log entry explicitly confirms debug mode or `debuggable=true` build configuration.
+  impact: Debug builds expose verbose diagnostics, weaker controls, and potential JDWP debugger attachment.
+  remediation: Ensure `android:debuggable="false"` and strip debug logging via R8 `-assumenosideeffects` in release builds.
+  attack_scenario: Logcat output reveals BuildConfig.DEBUG=true in a distributed APK.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-RESILIENCE/MASTG-TEST-0039/
+  tags: [internals, debuggable]
+
+- id: LH-INT-002
+  title: Stack trace revealing internal package structure and source lines
+  category: internals
+  severity: low
+  confidence: 80
+  cwe: [CWE-209, CWE-532]
+  masvs: [MASVS-CODE-2, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: detector
+    detector: stack_trace_analyzer
+    keywords: ['.java:', '.kt:', '.scala:']
+  context_lines: 3
+  mask: {keep_prefix: 20, keep_suffix: 4}
+  description: A Java/Kotlin stack trace exposes internal class names, method signatures, and source file line numbers.
+  impact: Assists reverse engineering and reveals whether ProGuard/R8 obfuscation is missing or incomplete.
+  remediation: Enable R8 code shrinking/obfuscation and avoid printing raw stack traces to logcat in release builds.
+  attack_scenario: Exception trace reveals unobfuscated internal package names and exact source line numbers.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [internals, stacktrace, obfuscation]
+
+- id: LH-INT-003
+  title: Raw SQL query or database statement logged
+  category: internals
+  severity: medium
+  confidence: 82
+  cwe: [CWE-532, CWE-209]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(SELECT\s+[A-Za-z0-9_.*, ]+\s+FROM\s+[A-Za-z0-9_."`]+|INSERT\s+INTO\s+[A-Za-z0-9_."`]+|UPDATE\s+[A-Za-z0-9_."`]+\s+SET\s+|DELETE\s+FROM\s+[A-Za-z0-9_."`]+)'
+    capture_group: 1
+    keywords: [select , insert into , update , delete from ]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 6}
+  description: A raw SQL query was written to logcat.
+  impact: Reveals local SQLite/Room database schema, table/column names, and potentially sensitive query parameters.
+  remediation: Disable Room/SQLite query logging in release builds.
+  attack_scenario: Database helper logs full SQL queries including user table columns and filter values.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [internals, sql, database]
+
+- id: LH-INT-004
+  title: Local SQLite, Room, or Realm database file path exposed
+  category: internals
+  severity: low
+  confidence: 80
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(/data/(?:data|user(?:_de)?/\d+)/[^\s"'']+\.(?:db|sqlite3?|realm)|SQLite(?:Exception|Database)[^\r\n]{0,80})'
+    capture_group: 1
+    keywords: [.db, .sqlite, .realm, sqliteexception, sqlitedatabase]
+  where:
+    tags_exclude: [dvm_lock_sample]
+  context_lines: 2
+  mask: {keep_prefix: 16, keep_suffix: 6}
+  description: Internal database file paths or SQLite engine details were logged.
+  impact: Maps local storage locations and database engines for targeted device/backup analysis.
+  remediation: Avoid logging internal storage paths and SQLite error strings.
+  attack_scenario: Database initialization logs exact path `/data/data/com.app/databases/wallet.db`.
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [internals, database, path]
+
+- id: LH-INT-005
+  title: Internal app sandbox file path (/data/data or /data/user) exposed
+  category: internals
+  severity: info
+  confidence: 78
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(/data/(?:data|user(?:_de)?/\d+)/[A-Za-z0-9._-]+/[^\s"'']+)'
+    capture_group: 1
+    keywords: [/data/data/, /data/user/, /data/user_de/]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 6}
+  description: An internal application data directory path was logged to logcat.
+  impact: Reveals internal file names, cache structures, and private storage organization.
+  remediation: Omit internal file system paths from production logging.
+  attack_scenario: File helper logs full `/data/data/<pkg>/files/...` paths during read/write operations.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [internals, filesystem, path]
+
+- id: LH-INT-006
+  title: External storage (/sdcard or /storage/emulated) write logged
+  category: internals
+  severity: medium
+  confidence: 82
+  cwe: [CWE-276, CWE-532]
+  masvs: [MASVS-STORAGE-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0001]
+  match:
+    type: regex
+    pattern: '(?i)(/(?:sdcard|storage/emulated/\d+|mnt/sdcard)/[^\s"'']+)'
+    capture_group: 1
+    keywords: [/sdcard/, /storage/emulated/, /mnt/sdcard/]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 6}
+  description: Application logged access to shared external storage (`/sdcard` or `/storage/emulated`).
+  impact: Files written to shared external storage may be readable or modifiable by other apps with storage permissions.
+  remediation: Store sensitive files strictly in internal app storage (`context.filesDir`) and avoid logging paths.
+  attack_scenario: App logs exporting PDF statements or cache files onto `/sdcard/Download/`.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0001/
+  tags: [internals, external-storage, sdcard]
+
+- id: LH-INT-007
+  title: SharedPreferences or DataStore key/value logged
+  category: internals
+  severity: medium
+  confidence: 78
+  cwe: [CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(SharedPreferences|EncryptedSharedPreferences|DataStore)\b[^\r\n]{0,80}(?:putString|getString|key|value|file)\b[^\r\n]{0,80}'
+    capture_group: 0
+    keywords: [sharedpreferences, encryptedsharedpreferences, datastore]
+  where:
+    tags_exclude: [dvm_lock_sample]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 6}
+  description: SharedPreferences or Jetpack DataStore operations and keys/values were logged.
+  impact: Exposes preference file names, stored keys, and cached sensitive values.
+  remediation: Remove diagnostic logging around SharedPreferences and DataStore read/write calls.
+  attack_scenario: Settings helper logs every SharedPreferences key and stored value at app launch.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [internals, sharedprefs, datastore]
+
+- id: LH-INT-008
+  title: Android Keystore alias name disclosed in log
+  category: internals
+  severity: low
+  confidence: 78
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-CRYPTO-1]
+  mastg_ref: [MASTG-TEST-0012]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:keystore_?alias|key_?alias|AndroidKeyStore[^\r\n]{0,30}alias)\b["'']?\s*[:=]\s*["'']?([^\s"'',}]+)'
+    capture_group: 1
+    keywords: [keystore_alias, key_alias, androidkeystore]
+  validators: [not_placeholder]
+  context_lines: 2
+  mask: {keep_prefix: 4, keep_suffix: 2}
+  description: An Android Keystore key alias name was logged to logcat.
+  impact: Reveals internal Keystore alias identifiers used for cryptographic key lookups.
+  remediation: Avoid logging Keystore alias names and key protection parameters.
+  attack_scenario: Crypto manager logs the exact AndroidKeyStore alias used to wrap database keys.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [internals, keystore, alias]
+
+- id: LH-INT-009
+  title: Feature flags, remote config, or environment variables logged
+  category: internals
+  severity: low
+  confidence: 74
+  cwe: [CWE-200, CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(feature_?flags?|remote_?config|firebase_?remote_?config|env_?vars?|build_?config)\b["'']?\s*[:=]\s*([^\r\n]{4,120})'
+    capture_group: 0
+    keywords: [feature_flag, remote_config, env_var, build_config]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Application logged feature flags, remote configuration values, or build environment details.
+  impact: Reveals gated features, hidden beta/admin capabilities, and environment switches.
+  remediation: Avoid dumping full feature-flag maps or remote configuration payloads to logcat.
+  attack_scenario: App logs remote config JSON showing disabled security controls or admin toggles.
+  references:
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags: [internals, feature-flags, config]
+
+- id: LH-INT-010
+  title: Root, Magisk, or Superuser detection details logged
+  category: internals
+  severity: low
+  confidence: 84
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-RESILIENCE-1]
+  mastg_ref: [MASTG-TEST-0045]
+  match:
+    type: regex
+    pattern: '(?i)\b(RootBeer|isRooted|root[ _]?detected|su[ _]?binary|/system/(?:xbin|bin)/su|Magisk(?:Hide)?|Superuser\.apk|test-keys)\b'
+    capture_group: 1
+    keywords: [rootbeer, isrooted, root_detected, root detected, magisk, superuser.apk, test-keys, /xbin/su]
+  where:
+    tags_exclude: [init, auditd]
+  context_lines: 2
+  mask: {keep_prefix: 12, keep_suffix: 4}
+  description: Root or Magisk detection checks and indicators were logged to logcat.
+  impact: Tells an attacker exactly which root paths, binaries, or libraries triggered detection, simplifying bypass.
+  remediation: Never log root-detection check names, file paths, or pass/fail decisions.
+  attack_scenario: Attacker checks logcat to see which su binary path failed root verification.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-RESILIENCE/MASTG-TEST-0045/
+  tags: [internals, resilience, root-detection]
+
+- id: LH-INT-011
+  title: Frida, Xposed, hooking, or debugger detection details logged
+  category: internals
+  severity: low
+  confidence: 86
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-RESILIENCE-2]
+  mastg_ref: [MASTG-TEST-0046]
+  match:
+    type: regex
+    pattern: '(?i)\b(frida(?:-server|-agent|gadget)?|xposed(?:bridge)?|substrate|cydia|TracerPid|isDebuggerConnected|jdwp[ _-]?(?:attached|connected|enabled|wait)|tamper[ _]?detected)\b'
+    capture_group: 1
+    keywords: [frida, xposed, tracerpid, isdebuggerconnected, jdwp, tamper_detected, tamper detected]
+  context_lines: 2
+  mask: {keep_prefix: 10, keep_suffix: 4}
+  description: Anti-hooking, Frida, Xposed, or debugger detection logic details were written to logcat.
+  impact: Reveals specific instrumentation/tamper indicators, accelerating reverse-engineering bypasses.
+  remediation: Suppress anti-tamper and anti-debugging telemetry from logcat.
+  attack_scenario: Security SDK logs `Frida port 27042 detected` or `TracerPid != 0` directly to logcat.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-RESILIENCE/MASTG-TEST-0046/
+  tags: [internals, resilience, frida, anti-tamper]
+
+- id: LH-INT-012
+  title: Emulator detection check details logged
+  category: internals
+  severity: info
+  confidence: 80
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-RESILIENCE-1]
+  mastg_ref: [MASTG-TEST-0045]
+  match:
+    type: regex
+    pattern: '(?i)\b(emulator[ _]?detected|isEmulator|goldfish|ranchu|genymotion|qemu\.pipe|ro\.kernel\.qemu)\b'
+    capture_group: 1
+    keywords: [emulator_detected, emulator detected, isemulator, goldfish, ranchu, genymotion, qemu]
+  context_lines: 2
+  mask: {keep_prefix: 10, keep_suffix: 4}
+  description: Emulator detection heuristics or device-property checks were logged.
+  impact: Discloses exact build properties and emulator signatures checked by anti-analysis routines.
+  remediation: Remove diagnostic output from emulator-detection routines.
+  attack_scenario: Log reveals `ro.kernel.qemu=1` triggered emulator block.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [internals, resilience, emulator]
+
+- id: LH-INT-013
+  title: SafetyNet or Play Integrity attestation result and nonce logged
+  category: internals
+  severity: medium
+  confidence: 84
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-RESILIENCE-1]
+  mastg_ref: [MASTG-TEST-0045]
+  match:
+    type: regex
+    pattern: '(?i)\b(PlayIntegrity|SafetyNet|ctsProfileMatch|basicIntegrity|MEETS_STRONG_INTEGRITY|MEETS_DEVICE_INTEGRITY|integrity_?nonce|attestation_?token)\b[^\r\n]{0,120}'
+    capture_group: 0
+    keywords: [playintegrity, safetynet, ctsprofilematch, basicintegrity, meets_strong_integrity, meets_device_integrity, attestation]
+  context_lines: 2
+  mask: {keep_prefix: 20, keep_suffix: 6}
+  description: Play Integrity / SafetyNet attestation verdicts, nonces, or JWS payloads were logged.
+  impact: Exposes attestation nonces and device integrity verdicts to local observers.
+  remediation: Do not log attestation nonces, tokens, or integrity verdict details on the client.
+  attack_scenario: App prints Play Integrity nonce and verdict fields in debug logs.
+  references:
+    - https://mas.owasp.org/MASTG/
+  tags: [internals, attestation, play-integrity]
+
+- id: LH-INT-014
+  title: Developer TODO, HACK, FIXME, or bypass comment in log
+  category: internals
+  severity: info
+  confidence: 75
+  cwe: [CWE-532, CWE-200]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(TODO|FIXME|HACK|XXX|WORKAROUND|TEMP[ _]?BYPASS|SKIP[ _]?AUTH|DISABLE[ _]?SSL)\b[:\s-]{1,4}([^\r\n]{4,100})'
+    capture_group: 0
+    keywords: [todo, fixme, hack, workaround, temp_bypass, skip_auth, disable_ssl]
+  context_lines: 2
+  mask: {keep_prefix: 18, keep_suffix: 4}
+  description: Developer TODO/HACK/WORKAROUND or temporary bypass messages appeared in logcat.
+  impact: Often points testers directly to unfinished security checks or hardcoded shortcuts.
+  remediation: Audit and resolve leftover developer workarounds and remove debug log statements.
+  attack_scenario: "Log prints `HACK: skip cert check for legacy host` or `TODO: remove test creds`."
+  references:
+    - https://cwe.mitre.org/data/definitions/532.html
+  tags: [internals, developer-note]
+
+- id: LH-INT-015
+  title: Hardcoded test credential or QA account hint logged
+  category: internals
+  severity: high
+  confidence: 80
+  cwe: [CWE-798, CWE-532]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(test_?(?:user|account|cred|password|pin|otp)|qa_?(?:user|password)|demo_?(?:password|pin)|backdoor)\b["'']?\s*[:=]\s*["'']?([^\s"'',}]+)'
+    capture_group: 0
+    keywords: [test_user, test_account, test_cred, test_password, test_pin, test_otp, qa_user, qa_password, demo_password, backdoor]
+  validators: [not_placeholder]
+  context_lines: 3
+  mask: {keep_prefix: 14, keep_suffix: 2}
+  description: Test, QA, or demo account credentials were logged by the application.
+  impact: Test accounts or hardcoded QA credentials left in release builds may grant unauthorized access.
+  remediation: Remove all QA/test credentials and bypasses before building production APKs.
+  attack_scenario: Logs expose a hardcoded QA test password or static test OTP.
+  references:
+    - https://cwe.mitre.org/data/definitions/798.html
+  tags: [internals, test-creds]
+
+- id: LH-INT-016
+  title: Temp or cache file path containing sensitive context logged
+  category: internals
+  severity: low
+  confidence: 74
+  cwe: [CWE-532, CWE-377]
+  masvs: [MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)(/[A-Za-z0-9._/@-]+/(?:cache|tmp|temp)/[^\s"'':,;()]+|/(?:cache|tmp|temp)/[^\s"'':,;()]+|cache_?file\s*[:=]\s*[^\s"'']+)'
+    capture_group: 1
+    keywords: [/cache/, /tmp/, cache_file]
+  where:
+    tags_exclude: [init, vold]
+  context_lines: 2
+  mask: {keep_prefix: 14, keep_suffix: 6}
+  description: Temporary or cache file paths were logged during application file operations.
+  impact: Reveals temporary artifact locations that may retain unencrypted copies of sensitive documents or images.
+  remediation: Encrypt or promptly wipe temporary files and refrain from logging their paths.
+  attack_scenario: Document scanner logs temporary unencrypted KYC image path in cache directory.
+  references:
+    - https://cwe.mitre.org/data/definitions/377.html
+  tags: [internals, temp-file, cache]
