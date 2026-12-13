@@ -13,10 +13,10 @@ dist/
 venv/
 
 # LogViper assessment outputs, sessions & local evidence
-report/
-reports/
-*_report/
-.logviper_sessions/
-evidence_raw.jsonl*
+/report/
+/reports/
+/*_report/
+/.logviper_sessions/
+/evidence_raw.jsonl*
 *.log
 bugreport*.zip

@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LogViper Security Report — {{ engagement_name }}</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --bg-elev: #0f172a;
+    --bg-card: #111c33;
+    --bg-hover: #172542;
+    --border: #1e293b;
+    --text: #e2e8f0;
+    --text-muted: #94a3b8;
+    --accent: #22d3ee;
+    --accent-2: #10b981;
+    --crit: #ef4444;
+    --high: #f97316;
+    --med: #eab308;
+    --low: #06b6d4;
+    --info: #6366f1;
+    --code-bg: #020617;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  }
+  [data-theme="light"] {
+    --bg: #f1f5f9;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-hover: #f8fafc;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --text-muted: #475569;
+    --accent: #0284c7;
+    --accent-2: #059669;
+    --code-bg: #0f172a;
+    --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: radial-gradient(circle at 15% 0%, rgba(34,211,238,0.08), transparent 40%),
+                radial-gradient(circle at 85% 10%, rgba(16,185,129,0.07), transparent 40%),
+                var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  .container { max-width: 1380px; margin: 0 auto; padding: 24px; }
+  .topbar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 16px; padding: 20px 24px; border-radius: 16px;
+    background: linear-gradient(135deg, rgba(34,211,238,0.12), rgba(16,185,129,0.08)), var(--bg-elev);
+    border: 1px solid var(--border); box-shadow: var(--shadow); margin-bottom: 20px;
+  }
+  .brand-row { display: flex; align-items: center; gap: 14px; }
+  .logo-badge {
+    width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #04101f; font-weight: 900; font-size: 18px; letter-spacing: -0.5px;
+  }
+  h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  .subtitle { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
+  .meta-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill {
+    font-size: 12px; padding: 5px 10px; border-radius: 999px;
+    background: var(--bg-card); border: 1px solid var(--border); color: var(--text-muted);
+  }
+  .pill strong { color: var(--text); }
+  .btn {
+    cursor: pointer; border: 1px solid var(--border); background: var(--bg-card); color: var(--text);
+    padding: 7px 13px; border-radius: 10px; font-size: 12px; font-weight: 600;
+    transition: border-color .15s, background .15s;
+  }
+  .btn:hover { border-color: var(--accent); background: var(--bg-hover); }
+  .exec-card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+    border-radius: 14px; padding: 16px 20px; margin-bottom: 20px; box-shadow: var(--shadow);
+  }
+  .exec-card h2 { margin: 0 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+  .exec-card p { margin: 0; font-size: 14px; color: var(--text); }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 14px; margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; box-shadow: var(--shadow);
+  }
+  .kpi-label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
+  .kpi-val { font-size: 28px; font-weight: 800; margin-top: 4px; }
+  .c-crit { color: var(--crit); } .c-high { color: var(--high); }
+  .c-med { color: var(--med); } .c-low { color: var(--low); } .c-info { color: var(--info); }
+  .c-accent { color: var(--accent); }
+  .charts-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 16px; margin-bottom: 22px;
+  }
+  .card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px 20px; box-shadow: var(--shadow);
+  }
+  .card h3 { margin: 0 0 14px; font-size: 15px; font-weight: 700; }
+  .bar-row { display: grid; grid-template-columns: 140px 1fr 48px; align-items: center; gap: 10px; margin-bottom: 9px; font-size: 12px; }
+  .bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+  .bar-track { height: 10px; background: var(--bg-card); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+  .bar-num { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .tab-btn {
+    cursor: pointer; padding: 9px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted);
+  }
+  .tab-btn.active { background: linear-gradient(135deg, rgba(34,211,238,0.18), rgba(16,185,129,0.14)); color: var(--text); border-color: var(--accent); }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .filters {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center;
+  }
+  .input, .select {
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 12px; font-size: 13px; outline: none;
+  }
+  .input { min-width: 240px; flex: 1; }
+  .input:focus, .select:focus { border-color: var(--accent); }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elev); box-shadow: var(--shadow); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; padding: 12px 14px; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--text-muted); border-bottom: 1px solid var(--border);
+    cursor: pointer; user-select: none; background: var(--bg-card);
+  }
+  th:hover { color: var(--accent); }
+  td { padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tr.finding-row { cursor: pointer; transition: background .12s; }
+  tr.finding-row:hover { background: var(--bg-hover); }
+  .sev-badge {
+    display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px;
+    font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  }
+  .sev-critical { background: rgba(239,68,68,0.18); color: #f87171; border: 1px solid rgba(239,68,68,0.4); }
+  .sev-high { background: rgba(249,115,22,0.18); color: #fb923c; border: 1px solid rgba(249,115,22,0.4); }
+  .sev-medium { background: rgba(234,179,8,0.18); color: #facc15; border: 1px solid rgba(234,179,8,0.4); }
+  .sev-low { background: rgba(6,182,212,0.18); color: #22d3ee; border: 1px solid rgba(6,182,212,0.4); }
+  .sev-info { background: rgba(99,102,241,0.18); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.4); }
+  .tag-chip {
+    display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 6px;
+    background: var(--bg-card); border: 1px solid var(--border); color: var(--text-muted); margin-right: 4px;
+  }
+  .detail-row { display: none; background: var(--bg-card); }
+  .detail-row.open { display: table-row; }
+  .detail-box { padding: 18px 20px; display: grid; gap: 14px; }
+  .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .detail-block h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); }
+  .detail-block p, .detail-block ol { margin: 0; font-size: 13px; color: var(--text); }
+  .detail-block ol { padding-left: 18px; }
+  .log-box {
+    background: var(--code-bg); color: #cbd5e1; padding: 12px 14px; border-radius: 10px;
+    border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px; overflow-x: auto; white-space: pre;
+  }
+  .log-hit { display: block; background: rgba(239,68,68,0.22); color: #fecaca; padding: 2px 4px; border-left: 3px solid var(--crit); }
+  .log-ctx { display: block; color: #94a3b8; padding: 1px 4px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .donut-wrap { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  .legend { display: grid; gap: 6px; font-size: 13px; }
+  .legend-item { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .rem-card { margin-bottom: 14px; }
+  .rem-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .footer { text-align: center; margin-top: 28px; font-size: 12px; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<div class="container">
+  <header class="topbar">
+    <div class="brand-row">
+      <div class="logo-badge">LV</div>
+      <div>
+        <h1>{{ engagement_name }}</h1>
+        <div class="subtitle">{{ client_name }} &bull; Tester: {{ tester_name }} &bull; {{ assessment_date }}</div>
+      </div>
+    </div>
+    <div class="meta-pills">
+      <span class="pill">Target: <strong>{{ target_package or "All Processes" }}</strong></span>
+      <span class="pill">Profile: <strong>{{ attack_vector }}</strong></span>
+      <span class="pill">Evidence: <strong>{{ "Masked" if masked else "Unmasked" }}</strong></span>
+      <button class="btn" id="themeToggle" type="button">Toggle Theme</button>
+    </div>
+  </header>
+
+  <section class="exec-card">
+    <h2>Executive Summary</h2>
+    <p>{{ executive_summary }}</p>
+  </section>
+
+  <section class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Unique Findings</div><div class="kpi-val c-accent">{{ findings|length }}</div></div>
+    <div class="kpi"><div class="kpi-label">Critical</div><div class="kpi-val c-crit">{{ sev_counts.critical }}</div></div>
+    <div class="kpi"><div class="kpi-label">High</div><div class="kpi-val c-high">{{ sev_counts.high }}</div></div>
+    <div class="kpi"><div class="kpi-label">Medium</div><div class="kpi-val c-med">{{ sev_counts.medium }}</div></div>
+    <div class="kpi"><div class="kpi-label">Low / Info</div><div class="kpi-val c-low">{{ sev_counts.low + sev_counts.info }}</div></div>
+    <div class="kpi"><div class="kpi-label">Entries Scanned</div><div class="kpi-val">{{ "{:,}".format(total_entries) }}</div></div>
+    <div class="kpi"><div class="kpi-label">Attack Chains</div><div class="kpi-val c-high">{{ chain_count }}</div></div>
+    <div class="kpi"><div class="kpi-label">Sessions Exposed</div><div class="kpi-val c-med">{{ sessions|length }}</div></div>
+  </section>
+
+  <section class="charts-grid">
+    <div class="card">
+      <h3>Severity Distribution</h3>
+      <div class="donut-wrap">
+        <svg width="130" height="130" viewBox="0 0 42 42" aria-label="Severity Donut">
+          <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="var(--border)" stroke-width="5"></circle>
+          {% for seg in donut_segments %}
+          <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="{{ seg.color }}" stroke-width="5"
+                  stroke-dasharray="{{ seg.dash }} {{ 100 - seg.dash }}" stroke-dashoffset="{{ seg.offset }}"></circle>
+          {% endfor %}
+          <text x="21" y="22.5" text-anchor="middle" fill="var(--text)" font-size="7" font-weight="700">{{ findings|length }}</text>
+        </svg>
+        <div class="legend">
+          <div class="legend-item"><span class="dot" style="background:var(--crit)"></span>Critical: {{ sev_counts.critical }}</div>
+          <div class="legend-item"><span class="dot" style="background:var(--high)"></span>High: {{ sev_counts.high }}</div>
+          <div class="legend-item"><span class="dot" style="background:var(--med)"></span>Medium: {{ sev_counts.medium }}</div>
+          <div class="legend-item"><span class="dot" style="background:var(--low)"></span>Low: {{ sev_counts.low }}</div>
+          <div class="legend-item"><span class="dot" style="background:var(--info)"></span>Info: {{ sev_counts.info }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Findings by Category</h3>
+      {% if category_bars %}
+        {% for bar in category_bars %}
+        <div class="bar-row">
+          <span class="bar-label" title="{{ bar.name }}">{{ bar.name }}</span>
+          <div class="bar-track"><div class="bar-fill" style="width: {{ bar.pct }}%"></div></div>
+          <span class="bar-num">{{ bar.count }}</span>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="subtitle">No category hits.</div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <h3>Top Leaking Tags</h3>
+      {% if tag_bars %}
+        {% for bar in tag_bars %}
+        <div class="bar-row">
+          <span class="bar-label mono" title="{{ bar.name }}">{{ bar.name }}</span>
+          <div class="bar-track"><div class="bar-fill" style="width: {{ bar.pct }}%"></div></div>
+          <span class="bar-num">{{ bar.count }}</span>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="subtitle">No tag leaks recorded.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="findings" type="button">Findings ({{ findings|length }})</button>
+    <button class="tab-btn" data-tab="timeline" type="button">Timeline ({{ timeline_events|length }})</button>
+    <button class="tab-btn" data-tab="sessions" type="button">Sessions &amp; Chains ({{ sessions|length + chain_count }})</button>
+    <button class="tab-btn" data-tab="leakers" type="button">Noisiest Leakers ({{ noisy_leakers|length }})</button>
+    <button class="tab-btn" data-tab="remediation" type="button">Remediation Pack</button>
+  </nav>
+
+  <div id="tab-findings" class="tab-pane active">
+    <div class="filters">
+      <input id="searchInput" class="input" type="search" placeholder="Filter by rule, title, tag, value, CWE..." />
+      <select id="sevFilter" class="select">
+        <option value="">All Severities</option>
+        <option value="critical">Critical</option>
+        <option value="high">High</option>
+        <option value="medium">Medium</option>
+        <option value="low">Low</option>
+        <option value="info">Info</option>
+      </select>
+      <select id="catFilter" class="select">
+        <option value="">All Categories</option>
+        {% for cat in categories %}
+        <option value="{{ cat }}">{{ cat }}</option>
+        {% endfor %}
+      </select>
+      <select id="flowFilter" class="select">
+        <option value="">All Flows</option>
+        {% for fl in flows %}
+        <option value="{{ fl }}">{{ fl }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="table-wrap">
+      <table id="findingsTable">
+        <thead>
+          <tr>
+            <th data-sort="id">ID</th>
+            <th data-sort="sev">Severity</th>
+            <th data-sort="cvss">CVSS</th>
+            <th data-sort="rule">Rule</th>
+            <th data-sort="title">Title</th>
+            <th data-sort="cat">Category</th>
+            <th data-sort="flow">Flow</th>
+            <th data-sort="hits">Hits</th>
+            <th>Matched Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in findings %}
+          <tr class="finding-row"
+              data-idx="{{ loop.index0 }}"
+              data-sev="{{ f.severity }}"
+              data-sev-rank="{{ f.sev_rank }}"
+              data-cvss="{{ f.cvss_score or 0 }}"
+              data-cat="{{ f.category }}"
+              data-flow="{{ f.flow_context or '' }}"
+              data-hits="{{ f.occurrences }}"
+              data-search="{{ (f.id ~ ' ' ~ f.rule_id ~ ' ' ~ f.title ~ ' ' ~ f.category ~ ' ' ~ (f.flow_context or '') ~ ' ' ~ f.matched_value ~ ' ' ~ (f.affected_tags|join(' ')) ~ ' ' ~ (f.cwe|join(' ')))|lower }}">
+            <td class="mono">{{ f.id }}</td>
+            <td><span class="sev-badge sev-{{ f.severity }}">{{ f.severity }}</span></td>
+            <td class="mono">{{ "%.1f"|format(f.cvss_score) if f.cvss_score is not none else "-" }}</td>
+            <td class="mono">{{ f.rule_id }}</td>
+            <td><strong>{{ f.title }}</strong></td>
+            <td><span class="tag-chip">{{ f.category }}</span></td>
+            <td>{% if f.flow_context %}<span class="tag-chip">{{ f.flow_context }}</span>{% else %}-{% endif %}</td>
+            <td class="mono">{{ f.occurrences }}{% if f.instance_count > 1 %} <span class="subtitle">({{ f.instance_count }} inst)</span>{% endif %}</td>
+            <td class="mono">{{ f.matched_value_preview }}</td>
+          </tr>
+          <tr class="detail-row" id="detail-{{ loop.index0 }}">
+            <td colspan="9">
+              <div class="detail-box">
+                <div class="detail-grid">
+                  <div class="detail-block">
+                    <h4>Classification &amp; Standards</h4>
+                    <p>
+                      <strong>CVSS 3.1:</strong> <span class="mono">{{ f.cvss_vector or "N/A" }}</span><br/>
+                      <strong>Confidence:</strong> {{ f.confidence }}%<br/>
+                      <strong>Window:</strong> <span class="mono">{{ f.first_seen }}</span> &rarr; <span class="mono">{{ f.last_seen }}</span><br/>
+                      <strong>CWE:</strong> {{ f.cwe|join(", ") or "N/A" }}<br/>
+                      <strong>MASVS / MASTG:</strong> {{ (f.owasp_masvs + f.owasp_mastg_ref)|join(", ") or "N/A" }}<br/>
+                      <strong>Tags:</strong> {{ f.affected_tags|join(", ") or "-" }}
+                    </p>
+                  </div>
+                  <div class="detail-block">
+                    <h4>Primary Matched Value &amp; Description</h4>
+                    <p>
+                      <code class="mono">{{ f.matched_value }}</code>
+                      <button class="btn copy-btn" data-copy="{{ f.matched_value }}" type="button" style="margin-left:8px;padding:2px 8px;">Copy</button>
+                      <br/><span class="subtitle">sha256: {{ f.matched_value_hash[:16] }}</span>
+                    </p>
+                    <p style="margin-top:8px;">{{ f.description }}</p>
+                  </div>
+                </div>
+                {% if f.instances %}
+                <div class="detail-block">
+                  <h4>Detected Instances Sublist ({{ f.instance_count }} unique / {{ f.occurrences }} total occurrences)</h4>
+                  <table style="margin-top:6px;">
+                    <thead>
+                      <tr><th>#</th><th>Instance Value</th><th>Count</th><th>Tags</th><th>Timestamps</th></tr>
+                    </thead>
+                    <tbody>
+                      {% for inst in f.instances %}
+                      <tr>
+                        <td class="mono">{{ loop.index }}</td>
+                        <td class="mono"><code>{{ inst.value }}</code></td>
+                        <td class="mono"><strong>{{ inst.occurrences }}x</strong></td>
+                        <td>{{ inst.tags|join(", ") or "-" }}</td>
+                        <td class="mono">{{ inst.timestamps|join(", ") or inst.first_seen }}{% if inst.extra_ts %} (+{{ inst.extra_ts }} more){% endif %}</td>
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+                {% endif %}
+                <div class="detail-grid">
+                  <div class="detail-block">
+                    <h4>Impact &amp; Attack Scenario</h4>
+                    <p>{{ f.impact }}</p>
+                    {% if f.attack_scenario %}
+                    <p style="margin-top:6px;color:var(--text-muted);"><strong>Scenario:</strong> {{ f.attack_scenario }}</p>
+                    {% endif %}
+                  </div>
+                  <div class="detail-block">
+                    <h4>Steps to Reproduce</h4>
+                    <ol>
+                      {% for st in f.steps_to_reproduce %}
+                      <li>{{ st }}</li>
+                      {% endfor %}
+                    </ol>
+                  </div>
+                </div>
+                <div class="detail-block">
+                  <h4>Remediation</h4>
+                  <p>{{ f.remediation }}</p>
+                </div>
+                {% for ev in f.evidence_blocks %}
+                <div class="detail-block">
+                  <h4>Evidence — {{ ev.source_file }} (Line {{ ev.line_no }}, Tag: {{ ev.tag }}, Buffer: {{ ev.buffer }})</h4>
+                  <div class="log-box">{% for b in ev.before %}<span class="log-ctx">  {{ "%5d"|format(b.line_no) }} | {{ b.raw_line }}</span>{% endfor %}<span class="log-hit">&gt; {{ "%5d"|format(ev.line_no) }} | {{ ev.raw_line }}</span>{% for a in ev.after %}<span class="log-ctx">  {{ "%5d"|format(a.line_no) }} | {{ a.raw_line }}</span>{% endfor %}</div>
+                </div>
+                {% endfor %}
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-timeline" class="tab-pane">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Line</th><th>Timestamp</th><th>Event</th><th>Flow</th><th>Tag</th><th>PID</th><th>Summary</th></tr></thead>
+        <tbody>
+          {% for ev in timeline_events %}
+          <tr>
+            <td class="mono">{{ ev.line_no }}</td>
+            <td class="mono">{{ ev.timestamp or "-" }}</td>
+            <td><span class="tag-chip">{{ ev.event_type }}</span></td>
+            <td>{{ ev.flow or "-" }}</td>
+            <td class="mono">{{ ev.tag }}</td>
+            <td class="mono">{{ ev.pid or "-" }}</td>
+            <td class="mono">{{ ev.summary }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7" class="subtitle">No timeline events recorded.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-sessions" class="tab-pane">
+    <div class="card" style="margin-bottom:16px;">
+      <h3>Reconstructed Token &amp; Session Lifetimes</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Type</th><th>Token</th><th>Hits</th><th>Duration (s)</th><th>Flows</th><th>Tags</th></tr></thead>
+          <tbody>
+            {% for s in sessions %}
+            <tr>
+              <td><span class="tag-chip">{{ s.token_type }}</span></td>
+              <td class="mono">{{ s.token_display }}</td>
+              <td class="mono">{{ s.occurrences }}</td>
+              <td class="mono">{{ "%.1f"|format(s.duration_seconds) if s.duration_seconds is not none else "-" }}</td>
+              <td>{{ s.flows|join(", ") or "-" }}</td>
+              <td class="mono">{{ s.exposed_tags|join(", ") or "-" }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" class="subtitle">No session/token exposures reconstructed.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Correlated Attack Chains</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Severity</th><th>Rule</th><th>Title</th><th>Flow</th></tr></thead>
+          <tbody>
+            {% for c in chain_findings %}
+            <tr>
+              <td class="mono">{{ c.id }}</td>
+              <td><span class="sev-badge sev-{{ c.severity }}">{{ c.severity }}</span></td>
+              <td class="mono">{{ c.rule_id }}</td>
+              <td><strong>{{ c.title }}</strong></td>
+              <td>{{ c.flow_context or "-" }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="subtitle">No composite correlation chains triggered.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-leakers" class="tab-pane">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Tag</th><th>Total Lines</th><th>V/D Lines</th><th>Finding Hits</th><th>Max Severity</th></tr></thead>
+        <tbody>
+          {% for st in noisy_leakers %}
+          <tr>
+            <td class="mono">{{ st.tag }}</td>
+            <td class="mono">{{ st.total_lines }}</td>
+            <td class="mono">{{ st.debug_verbose_lines }}</td>
+            <td class="mono">{{ st.finding_hits }}</td>
+            <td>{% if st.highest_severity %}<span class="sev-badge sev-{{ st.highest_severity }}">{{ st.highest_severity }}</span>{% else %}-{% endif %}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="subtitle">No tag statistics recorded.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-remediation" class="tab-pane">
+    {% for rem in remediation_pack %}
+    <div class="card rem-card">
+      <div class="rem-head">
+        <div>
+          <h3 style="margin:0;">{{ rem.title }}</h3>
+          <div class="subtitle">{{ rem.description }}</div>
+        </div>
+        <button class="btn copy-btn" data-copy="{{ rem.code }}" type="button">Copy Snippet</button>
+      </div>
+      <div class="log-box">{{ rem.code }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <footer class="footer">
+    Generated by LogViper v{{ version }} &bull; Offline Passive Android Logcat Security Analyzer
+  </footer>
+</div>
+
+<script>
+(function() {
+  const root = document.documentElement;
+  const savedTheme = localStorage.getItem("logviper-theme");
+  if (savedTheme === "light" || savedTheme === "dark") {
+    root.setAttribute("data-theme", savedTheme);
+  }
+  document.getElementById("themeToggle").addEventListener("click", () => {
+    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    localStorage.setItem("logviper-theme", next);
+  });
+
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+    });
+  });
+
+  document.querySelectorAll("tr.finding-row").forEach(row => {
+    row.addEventListener("click", () => {
+      const detail = document.getElementById("detail-" + row.dataset.idx);
+      if (detail) detail.classList.toggle("open");
+    });
+  });
+
+  const searchInput = document.getElementById("searchInput");
+  const sevFilter = document.getElementById("sevFilter");
+  const catFilter = document.getElementById("catFilter");
+  const flowFilter = document.getElementById("flowFilter");
+
+  function applyFilters() {
+    const q = (searchInput.value || "").toLowerCase().trim();
+    const sev = sevFilter.value;
+    const cat = catFilter.value;
+    const flow = flowFilter.value;
+    document.querySelectorAll("tr.finding-row").forEach(row => {
+      const matchQ = !q || row.dataset.search.includes(q);
+      const matchSev = !sev || row.dataset.sev === sev;
+      const matchCat = !cat || row.dataset.cat === cat;
+      const matchFlow = !flow || row.dataset.flow.split(",").map(s => s.trim()).includes(flow);
+      const show = matchQ && matchSev && matchCat && matchFlow;
+      row.style.display = show ? "" : "none";
+      const detail = document.getElementById("detail-" + row.dataset.idx);
+      if (detail && !show) {
+        detail.classList.remove("open");
+      }
+    });
+  }
+  [searchInput, sevFilter, catFilter, flowFilter].forEach(el => el.addEventListener("input", applyFilters));
+
+  let sortDir = -1;
+  document.querySelectorAll("#findingsTable th[data-sort]").forEach(th => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      sortDir *= -1;
+      const tbody = document.querySelector("#findingsTable tbody");
+      const pairs = Array.from(tbody.querySelectorAll("tr.finding-row")).map(r => [
+        r,
+        document.getElementById("detail-" + r.dataset.idx)
+      ]);
+      pairs.sort((a, b) => {
+        const ra = a[0], rb = b[0];
+        let va, vb;
+        if (key === "sev") { va = Number(ra.dataset.sevRank); vb = Number(rb.dataset.sevRank); }
+        else if (key === "cvss") { va = Number(ra.dataset.cvss); vb = Number(rb.dataset.cvss); }
+        else if (key === "hits") { va = Number(ra.dataset.hits); vb = Number(rb.dataset.hits); }
+        else { va = ra.textContent; vb = rb.textContent; }
+        return va > vb ? sortDir : (va < vb ? -sortDir : 0);
+      });
+      pairs.forEach(([r, d]) => { tbody.appendChild(r); if (d) tbody.appendChild(d); });
+    });
+  });
+
+  document.querySelectorAll(".copy-btn").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const text = btn.dataset.copy || "";
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(() => {
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = orig; }, 1200);
+        });
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>
