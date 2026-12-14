@@ -388,15 +388,20 @@ class RuleEngine:
         entries: Iterable[LogEntry],
         *,
         should_evaluate: Callable[[LogEntry], bool] | None = None,
+        on_match: Callable[[Finding], None] | None = None,
     ) -> Iterator[Finding]:
         """Stream LogEntry objects and yield validated, context-enriched Findings."""
         tracker = StreamingContextTracker(context_lines=self.config.context_lines)
         finding_seq = 0
         max_decode_depth = self.config.thresholds.max_decode_depth
 
-        def _build_finding(pending: PendingEvidence) -> Finding:
+        def _build_finding(pending: PendingEvidence, *, assign_seq: bool = True) -> Finding:
             nonlocal finding_seq
-            finding_seq += 1
+            if assign_seq:
+                finding_seq += 1
+                fid = f"LV-{finding_seq:05d}"
+            else:
+                fid = f"LV-{finding_seq + 1:05d}"
             meta = pending.metadata
             rule: Rule = meta["rule"]  # type: ignore[assignment]
             raw_val: str = str(meta["raw_value"])
@@ -412,7 +417,7 @@ class RuleEngine:
 
             entry = ev_ctx.entry
             return Finding(
-                id=f"LV-{finding_seq:05d}",
+                id=fid,
                 rule_id=rule.id,
                 title=rule.title,
                 category=rule.category,
@@ -439,6 +444,10 @@ class RuleEngine:
                 metadata=extra_meta,
             )
 
+        def _notify_immediate(pending: PendingEvidence) -> None:
+            if on_match is not None:
+                on_match(_build_finding(pending, assign_seq=False))
+
         try:
             for entry in entries:
                 for done_pending in tracker.advance(entry):
@@ -453,6 +462,7 @@ class RuleEngine:
                         tracker=tracker,
                         emitted_keys=emitted_keys,
                         extra_context_meta=None,
+                        on_registered=_notify_immediate if on_match is not None else None,
                     ):
                         yield _build_finding(done_imm)
 
@@ -472,6 +482,7 @@ class RuleEngine:
                                 tracker=tracker,
                                 emitted_keys=emitted_keys,
                                 extra_context_meta=decode_meta,
+                                on_registered=_notify_immediate if on_match is not None else None,
                             ):
                                 yield _build_finding(done_imm)
 
@@ -490,6 +501,7 @@ class RuleEngine:
         tracker: StreamingContextTracker,
         emitted_keys: set[tuple[str, str]],
         extra_context_meta: dict[str, Any] | None,
+        on_registered: Callable[[PendingEvidence], None] | None = None,
     ) -> list[PendingEvidence]:
         immediate_list: list[PendingEvidence] = []
         haystack = f"{entry.tag}\n{entry.message}" if entry.tag else entry.message
@@ -567,7 +579,11 @@ class RuleEngine:
                     },
                 )
                 if immediate is not None:
+                    if on_registered is not None:
+                        on_registered(immediate)
                     immediate_list.append(immediate)
+                elif on_registered is not None:
+                    on_registered(tracker._pending[-1])
 
         return immediate_list
 

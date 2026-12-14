@@ -43,12 +43,19 @@ flowchart LR
 
 ### Prerequisites
 - **Python 3.11+**
+- **Git** (required for cloning or `pip install git+...`; on Windows, install via `winget`):
+  ```powershell
+  winget install --id Git.Git -e --source winget
+  ```
 - **Android Platform Tools (`adb`)** on `PATH` (or passed via `--adb-path`) with USB debugging enabled on your device/emulator.
 
 ### Installation
 
-#### Install from GitHub (replace `<owner>` with the repository owner)
+#### Quick Install from GitHub
 ```powershell
+# Optional on Windows if Git is not installed yet:
+winget install --id Git.Git -e --source winget
+
 # Option 1: Clone from GitHub and install
 git clone https://github.com/sahilvinodMhatre/LogViper.git
 cd LogViper
@@ -82,7 +89,7 @@ logviper live
 *(Or run `logviper` directly in an interactive terminal and press Enter at the prompt.)*
 
 LogViper will guide you step-by-step:
-1. **Session**: Choose to save into a new session (writes to `.\report\<session_name>\`) or resume a previously stored session (appends new findings cleanly into that session's folder without duplicates).
+1. **Session**: Choose to save into a new session (writes to `.\report\<session_name>\`), resume a previously stored session (appends new findings cleanly into that session's folder without duplicates), or press **`D`** to delete existing sessions.
 2. **Device & Package**: Auto-selects your connected `adb` device (or lets you pick one), lists installed apps, and lets you select by `#` or filter keyword.
 3. **App Status**: Checks if the app is running; if not, asks to launch it for you.
 4. **Live Capture**: Streams findings in real time, auto-saves safety checkpoints if the app crashes, and finalizes `report.html` + `report.json` when you press **`Ctrl+C`**.
@@ -110,6 +117,7 @@ Important `live` flags:
 - `--package <pkg>`: Target Android package name (if omitted, lists installed apps interactively).
 - `-s, --serial <serial>`: Target `adb` device serial.
 - `--buffers <list>`: Buffers to stream (default: `main,system,crash,events`; pass `all` to include `kernel` and `radio`).
+- `--tail <N>`: Number of recent buffered lines to read before streaming live (default: `1` for instant startup; pass `0` to dump the full ring buffer).
 - `--strict-package`: Only stream entries mapped to the target package.
 - `--all-processes`: Include OS daemon and unrelated app findings when `--package` is set.
 - `--session <name>` / `--no-session` / `--sessions-dir <dir>` / `--fresh`: Control persistent session saving and per-session folder isolation (default sessions store: `.logviper_sessions`).
@@ -158,7 +166,20 @@ logviper diff ./baseline/report.json ./retest/report.json --out ./retest_diff.js
 logviper redact raw_app.log --out sanitized_app.log
 ```
 
-### 6. Synthetic Sample Generator & Demo
+### 6. Manage Saved Sessions (`logviper sessions`)
+```powershell
+# List all persisted sessions
+logviper sessions list
+
+# Delete a specific saved session (and optionally its dedicated report folder)
+logviper sessions delete wallet_run1
+logviper sessions delete wallet_run1 --with-reports
+
+# Delete all saved sessions
+logviper sessions delete --all --with-reports
+```
+
+### 7. Synthetic Sample Generator & Demo
 ```powershell
 python generate_sample_logs.py --out sample_vuln.log --fp-out sample_fp.log
 logviper analyze sample_vuln.log --package com.acme.fintech --out ./demo_report --formats console,html,md,json,sarif,csv
@@ -168,7 +189,7 @@ logviper analyze sample_vuln.log --package com.acme.fintech --out ./demo_report 
 
 ## Output Reports & Evidence Layout
 
-- **Isolated Session Folders**: Each named/auto-generated session saves its state in `.logviper_sessions/<session_id>.json` and exports its reports to `./report/<session_id>/` by default (`report.html`, `report.json`, `report.md`, etc.).
+- **Isolated Session Folders**: Each named/auto-generated session saves its state in `.logviper_sessions/<session_id>.json`, stores the real raw captured logs in `.logviper_sessions/<session_id>.log`, and exports its reports to `./report/<session_id>/` by default (`report.html`, `report.json`, `report.md`, etc.).
 - **No Duplicate Rows**: Repeated hits of the same secret/value increment `occurrences` and append chronological `timestamps` instead of duplicating entries. Different values matched by the same rule (e.g., `LH-AUTH-001` hitting both `pass123` and `AdminSecret9`) are sublisted under `instances` inside the main finding across JSON, Markdown, and the HTML dashboard.
 
 ---

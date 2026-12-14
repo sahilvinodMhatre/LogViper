@@ -302,6 +302,9 @@ class AdbLiveSource:
         max_line_bytes: int = 65536,
         strict_package: bool = False,
         pid_refresh_interval: float = 5.0,
+        tail_lines: int | None = 1,
+        reconnect_on_eof: bool = True,
+        max_reconnects: int = 20,
     ) -> None:
         self.package = canonical_package_name(package) if package else None
         self.serial = serial
@@ -312,6 +315,9 @@ class AdbLiveSource:
         self.max_line_bytes = max_line_bytes
         self.strict_package = strict_package
         self.pid_refresh_interval = pid_refresh_interval
+        self.tail_lines = tail_lines
+        self.reconnect_on_eof = reconnect_on_eof
+        self.max_reconnects = max_reconnects
         self._stop_event = threading.Event()
         self._proc: subprocess.Popen[bytes] | None = None
         self.resolved_pids: set[int] = set()
@@ -326,12 +332,14 @@ class AdbLiveSource:
             except OSError:
                 pass
 
-    def build_logcat_command(self, adb_bin: str) -> list[str]:
+    def build_logcat_command(self, adb_bin: str, *, use_tail: bool = True) -> list[str]:
         """Build the `adb logcat` subprocess command list."""
         cmd = [adb_bin]
         if self.serial:
             cmd.extend(["-s", self.serial])
         cmd.extend(["logcat", "-v", "threadtime"])
+        if use_tail and self.tail_lines is not None and self.tail_lines > 0:
+            cmd.extend(["-T", str(self.tail_lines)])
         for buf in self.buffers:
             cmd.extend(["-b", buf])
         return cmd
@@ -347,7 +355,6 @@ class AdbLiveSource:
                 pid_mapper.seed_many(initial_pids, self.package)
                 self.resolved_pids.update(initial_pids)
 
-        cmd = self.build_logcat_command(adb_bin)
         popen_kwargs: dict[str, object] = {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
@@ -357,24 +364,6 @@ class AdbLiveSource:
             create_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             if create_group:
                 popen_kwargs["creationflags"] = create_group
-        proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[call-overload]
-        self._proc = proc
-        assert proc.stdout is not None
-
-        line_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=4096)
-
-        def _reader() -> None:
-            try:
-                assert proc.stdout is not None
-                for raw in proc.stdout:
-                    if self._stop_event.is_set():
-                        break
-                    line_queue.put(raw)
-            finally:
-                line_queue.put(None)
-
-        reader_thread = threading.Thread(target=_reader, daemon=True, name="logviper-adb-reader")
-        reader_thread.start()
 
         parser = LogcatParser(
             log_format=LogFormat.THREADTIME,
@@ -389,34 +378,156 @@ class AdbLiveSource:
         restart_hint_re = (
             re.compile(re.escape(self.package), re.IGNORECASE) if self.package else None
         )
+        allow_tail = True
+        active_threads: list[threading.Thread] = []
+
+        def _spawn_logcat(use_tail: bool) -> tuple[
+            subprocess.Popen[bytes],
+            queue.Queue[bytes | None],
+            list[str],
+            threading.Thread,
+            threading.Thread,
+        ]:
+            cmd = self.build_logcat_command(adb_bin, use_tail=use_tail)
+            p = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[call-overload]
+            self._proc = p
+            assert p.stdout is not None
+            q: queue.Queue[bytes | None] = queue.Queue(maxsize=4096)
+            err_chunks: list[str] = []
+
+            def _reader() -> None:
+                try:
+                    assert p.stdout is not None
+                    for raw in p.stdout:
+                        if self._stop_event.is_set():
+                            break
+                        q.put(raw)
+                finally:
+                    q.put(None)
+
+            def _err_reader() -> None:
+                if p.stderr is None:
+                    return
+                try:
+                    for raw_err in p.stderr:
+                        if len(err_chunks) < 20:
+                            err_chunks.append(raw_err.decode("utf-8", errors="replace"))
+                except Exception:
+                    pass
+
+            rt = threading.Thread(target=_reader, daemon=True, name="logviper-adb-reader")
+            et = threading.Thread(target=_err_reader, daemon=True, name="logviper-adb-stderr")
+            rt.start()
+            et.start()
+            return p, q, err_chunks, rt, et
+
+        def _cleanup_proc(
+            p: subprocess.Popen[bytes] | None,
+            rt: threading.Thread | None,
+            et: threading.Thread | None,
+        ) -> None:
+            if p is not None and p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                except OSError:
+                    pass
+            if rt is not None:
+                rt.join(timeout=1.0)
+            if et is not None:
+                et.join(timeout=0.5)
 
         def _raw_stream() -> Iterator[bytes]:
-            nonlocal last_pid_refresh
-            while not self._stop_event.is_set():
-                if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
-                    self.stop()
-                    break
+            nonlocal last_pid_refresh, allow_tail
+            consecutive_failures = 0
+            proc, line_queue, err_chunks, reader_t, err_t = _spawn_logcat(use_tail=allow_tail)
+            active_threads[:] = [reader_t, err_t]
 
-                try:
-                    item = line_queue.get(timeout=0.25)
-                except queue.Empty:
-                    if proc.poll() is not None and line_queue.empty():
+            try:
+                while not self._stop_event.is_set():
+                    if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
+                        self.stop()
                         break
-                    if (
-                        self.package
-                        and (time.monotonic() - last_pid_refresh) >= self.pid_refresh_interval
-                        and not pid_mapper.pids_for_package(self.package)
+
+                    lines_this_conn = 0
+                    stream_ended = False
+                    while not self._stop_event.is_set():
+                        if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
+                            self.stop()
+                            stream_ended = True
+                            break
+
+                        try:
+                            item = line_queue.get(timeout=0.25)
+                        except queue.Empty:
+                            if proc.poll() is not None and line_queue.empty():
+                                break
+                            if (
+                                self.package
+                                and (time.monotonic() - last_pid_refresh) >= self.pid_refresh_interval
+                            ):
+                                refreshed = resolve_package_pids(adb_bin, self.package, serial=self.serial)
+                                if refreshed:
+                                    pid_mapper.seed_many(refreshed, self.package)
+                                    self.resolved_pids.update(refreshed)
+                                last_pid_refresh = time.monotonic()
+                            continue
+
+                        if item is None:
+                            break
+                        lines_this_conn += 1
+                        consecutive_failures = 0
+                        yield item
+
+                    if stream_ended or self._stop_event.is_set():
+                        break
+
+                    rc = proc.poll()
+                    err_t.join(timeout=0.2)
+                    stderr_text = "".join(err_chunks).strip()
+
+                    if not self.reconnect_on_eof:
+                        break
+                    # Clean exit with no stderr (e.g., finite mock streams in tests) terminates normally
+                    if (rc is None or rc == 0) and not stderr_text:
+                        break
+
+                    if lines_this_conn == 0:
+                        consecutive_failures += 1
+                        if consecutive_failures > self.max_reconnects:
+                            break
+                    else:
+                        consecutive_failures = 0
+
+                    low_err = stderr_text.lower()
+                    if allow_tail and any(
+                        tok in low_err for tok in ("unrecognized option", "invalid option", "unknown option")
                     ):
+                        allow_tail = False
+
+                    _cleanup_proc(proc, reader_t, err_t)
+                    time.sleep(min(0.4 * max(1, consecutive_failures), 2.0))
+                    if self._stop_event.is_set():
+                        break
+                    if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
+                        self.stop()
+                        break
+
+                    if self.package:
                         refreshed = resolve_package_pids(adb_bin, self.package, serial=self.serial)
                         if refreshed:
                             pid_mapper.seed_many(refreshed, self.package)
                             self.resolved_pids.update(refreshed)
                         last_pid_refresh = time.monotonic()
-                    continue
 
-                if item is None:
-                    break
-                yield item
+                    # On reconnect after stream interruption, keep -T 1 if supported to avoid full-buffer replay
+                    proc, line_queue, err_chunks, reader_t, err_t = _spawn_logcat(use_tail=allow_tail)
+                    active_threads[:] = [reader_t, err_t]
+            finally:
+                _cleanup_proc(proc, reader_t, err_t)
+                self._proc = None
 
         try:
             for entry in parser.parse_lines(_raw_stream()):
@@ -443,11 +554,6 @@ class AdbLiveSource:
                 yield entry
         finally:
             self.stop()
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+            for th in active_threads:
+                th.join(timeout=1.0)
             self._proc = None
-            reader_thread.join(timeout=1.0)

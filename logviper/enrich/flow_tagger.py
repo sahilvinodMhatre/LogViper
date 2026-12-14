@@ -63,8 +63,23 @@ FLOW_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_ANY_FLOW_HINT_RE = re.compile(
+    r"(?i)(?:/(?:otp|pay|checkout|kyc|reset|register|signup|logout|login|signin|profile|account)\b"
+    r"|\b(?:OtpActivity|VerifyOtp|OtpVerify|TwoFactor|2fa|verification_?code|verify_?otp"
+    r"|PaymentActivity|CheckoutActivity|UpiActivity|Razorpay|Stripe|PayPal|checkout|make_?payment|upi_?pin"
+    r"|KycActivity|EkycActivity|DocumentScan|aadhaar|uidai|ekyc|identity_?verif"
+    r"|ResetPassword|ForgotPassword|PasswordReset|reset_?password|forgot_?password"
+    r"|RegisterActivity|SignUpActivity|SignupActivity|OnboardingActivity|create_?account"
+    r"|LogoutActivity|SignOut|logout|sign_?out|clear_?session"
+    r"|LoginActivity|SignInActivity|AuthActivity|BiometricPrompt|authenticate_?user|user_?login"
+    r"|ProfileActivity|AccountSettings|EditProfile|UserProfile)\b)"
+)
+
+
 def infer_flow_from_text(text: str) -> str | None:
     """Infer a canonical user flow name from activity names or log keywords."""
+    if _ANY_FLOW_HINT_RE.search(text) is None:
+        return None
     act_m = ACTIVITY_HINT_RE.search(text)
     search_target = text
     if act_m:

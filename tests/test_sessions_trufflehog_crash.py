@@ -225,6 +225,13 @@ def test_cli_live_sessions_persist_spawn_and_crash_auto_checkpoint(
     assert spawned == ["infosecadventures.allsafe"]
     assert crash_checkpoint_seen == [True]
     assert (sessions_dir / "allsafe_test.json").is_file()
+    assert (sessions_dir / "allsafe_test.log").is_file()
+    saved1 = json.loads((sessions_dir / "allsafe_test.json").read_text(encoding="utf-8"))
+    assert saved1["crash_checkpoints"] >= 1
+    assert saved1["stored_log_lines"] == 8
+    raw_log1 = (sessions_dir / "allsafe_test.log").read_text(encoding="utf-8")
+    assert "User entered secret: pass123" in raw_log1
+    assert "FATAL EXCEPTION: main" in raw_log1
 
     rep1 = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
     auth1 = next(f for f in rep1["findings"] if f["rule_id"] == "LH-AUTH-001")
@@ -280,6 +287,12 @@ def test_cli_live_sessions_persist_spawn_and_crash_auto_checkpoint(
     assert inst_map["pass123"]["occurrences"] == 2
     assert len(inst_map["pass123"]["timestamps"]) == 2
     assert inst_map["SecondSecret99"]["occurrences"] == 1
+
+    saved2 = json.loads((sessions_dir / "allsafe_test.json").read_text(encoding="utf-8"))
+    assert saved2["stored_log_lines"] == 10
+    raw_log2 = (sessions_dir / "allsafe_test.log").read_text(encoding="utf-8")
+    assert "User entered secret: pass123" in raw_log2
+    assert "SecondSecret99" in raw_log2
 
 
 def test_is_interactive_tty_true_for_default_cli_console_and_ignores_historical_crashes(
@@ -406,3 +419,153 @@ def test_different_sessions_use_separate_report_folders(
     beta_data = json.loads(beta_report.read_text(encoding="utf-8"))
     assert alpha_data["findings"][0]["matched_value"] == "AlphaSecret11"
     assert beta_data["findings"][0]["matched_value"] == "BetaSecret22"
+
+
+def test_instant_finding_callback_without_waiting_for_context_and_continues_after_crash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from logviper.pipeline import AnalysisPipeline
+
+    immediate_events: list[tuple[int, str]] = []
+    processed_lines: list[int] = []
+
+    def _entry_stream():
+        lines = [
+            "12-13 18:10:00.100   900   900 I ActivityManager: Start proc 5001:com.demo.live/u0a200 for activity {com.demo.live/.Main}",
+            "12-13 18:10:01.100  5001  5001 D Auth    : password=InstantSecret01",
+            "12-13 18:10:02.100  5001  5001 I App     : unrelated line 1",
+            "12-13 18:10:03.100  5001  5001 E AndroidRuntime: FATAL EXCEPTION: main",
+            "12-13 18:10:03.101  5001  5001 E AndroidRuntime: Process: com.demo.live, PID: 5001",
+            "12-13 18:10:03.102  5001  5001 E AndroidRuntime: java.lang.RuntimeException: crash",
+            "12-13 18:10:04.100   900   900 I ActivityManager: Start proc 5002:com.demo.live/u0a200 for activity {com.demo.live/.Main}",
+            "12-13 18:10:05.100  5002  5002 D Auth    : password=PostCrashSecret02",
+        ]
+        parser = LogcatParser(source_file="adb://emu-1", default_year=2026, fold_continuations=False)
+        for entry in parser.parse_lines(lines):
+            processed_lines.append(entry.line_no)
+            yield entry
+
+    crash_snapshots: list[int] = []
+    res = AnalysisPipeline(
+        config=LogViperConfig(context_lines=3),
+        target_package="com.demo.live",
+    ).run(
+        _entry_stream(),
+        on_finding=lambda f: immediate_events.append((len(processed_lines), f.matched_value)),
+        on_crash=lambda snap: crash_snapshots.append(len(snap.findings)),
+    )
+
+    # InstantSecret01 was logged on line 2 -> notified immediately when line 2 was processed (not delayed until line 5!)
+    assert (2, "InstantSecret01") in immediate_events
+    # PostCrashSecret02 logged AFTER the crash checkpoint was emitted -> still captured and notified!
+    assert (8, "PostCrashSecret02") in immediate_events
+    assert len(crash_snapshots) >= 1
+    assert any(
+        inst.value == "PostCrashSecret02"
+        for f in res.findings
+        for inst in f.instances
+    )
+
+
+def test_cli_sessions_list_delete_and_interactive_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from io import StringIO
+    from logviper.session_store import SavedSession, save_session, session_log_path
+
+    sessions_dir = tmp_path / "sessions"
+    rep_root = tmp_path / "reports"
+    rep_one = rep_root / "sess_one"
+    rep_two = rep_root / "sess_two"
+    rep_one.mkdir(parents=True)
+    rep_two.mkdir(parents=True)
+    (rep_one / "report.json").write_text("{}", encoding="utf-8")
+    (rep_two / "report.json").write_text("{}", encoding="utf-8")
+
+    s1 = SavedSession(
+        session_id="sess_one",
+        name="sess_one",
+        target_package="com.one.app",
+        output_dir=str(rep_one),
+        log_file=str(session_log_path(sessions_dir, "sess_one")),
+        stored_log_lines=2,
+    )
+    s2 = SavedSession(
+        session_id="sess_two",
+        name="sess_two",
+        target_package="com.two.app",
+        output_dir=str(rep_two),
+        log_file=str(session_log_path(sessions_dir, "sess_two")),
+        stored_log_lines=3,
+    )
+    save_session(s1, sessions_dir)
+    save_session(s2, sessions_dir)
+    session_log_path(sessions_dir, "sess_one").write_text("line1\nline2\n", encoding="utf-8")
+    session_log_path(sessions_dir, "sess_two").write_text("a\nb\nc\n", encoding="utf-8")
+
+    buf = StringIO()
+    con = create_console(file=buf, force_terminal=False, width=120)
+    assert main(["sessions", "list", "--sessions-dir", str(sessions_dir), "--no-banner"], out_console=con) == 0
+    assert "sess_one" in buf.getvalue()
+    assert "sess_two" in buf.getvalue()
+
+    # CLI delete single session with --with-reports
+    assert (
+        main(
+            [
+                "sessions",
+                "delete",
+                "sess_one",
+                "--with-reports",
+                "--sessions-dir",
+                str(sessions_dir),
+                "--no-banner",
+            ],
+            out_console=con,
+        )
+        == 0
+    )
+    assert not (sessions_dir / "sess_one.json").exists()
+    assert not (sessions_dir / "sess_one.log").exists()
+    assert not rep_one.exists()
+    assert (sessions_dir / "sess_two.json").is_file()
+
+    # Deleting missing session returns error code 2
+    assert (
+        main(
+            ["sessions", "delete", "does_not_exist", "--sessions-dir", str(sessions_dir), "--no-banner"],
+            out_console=con,
+        )
+        == 2
+    )
+
+    # Interactive delete inside `live` session prompt: 'd 1' deletes sess_two, then 'n' -> no saved sessions -> skip ('n')
+    monkeypatch.setattr("logviper.cli._is_interactive_tty", lambda _c: True)
+    answers = iter(["d 1", "n"])
+    con_i = create_console(file=StringIO(), force_terminal=False, width=120)
+    monkeypatch.setattr(con_i, "input", lambda prompt="": next(answers))
+
+    import logviper.cli as cli_mod
+
+    chosen_sess, chosen_name, use_sess = cli_mod._select_session_interactively(
+        LogViperConfig(sessions_dir=str(sessions_dir)),
+        con_i,
+    )
+    assert chosen_sess is None and chosen_name is None and use_sess is False
+    assert not (sessions_dir / "sess_two.json").exists()
+    assert not (sessions_dir / "sess_two.log").exists()
+    assert not rep_two.exists()
+
+    # CLI delete --all on two more sessions
+    save_session(s1, sessions_dir)
+    save_session(s2, sessions_dir)
+    assert (
+        main(
+            ["sessions", "delete", "--all", "--sessions-dir", str(sessions_dir), "--no-banner"],
+            out_console=con,
+        )
+        == 0
+    )
+    assert list(sessions_dir.glob("*.json")) == []

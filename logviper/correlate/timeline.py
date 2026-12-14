@@ -20,6 +20,13 @@ _AUTH_RE = re.compile(
 _CRASH_RE = re.compile(r"(?i)(?:FATAL EXCEPTION|SIGSEGV|SIGABRT|ANR in )")
 
 
+_TIMELINE_PREFILTER_RE = re.compile(
+    r"(?i)(?:FATAL EXCEPTION|SIGSEGV|SIGABRT|ANR in |Start proc|am_proc_start|Application\.onCreate"
+    r"|Displayed\s+|cmp=|https?://|-->\s+(?:GET|POST|PUT|DELETE|PATCH)\s+"
+    r"|\b(?:login|logout|authenticate|Bearer\s+|eyJ[A-Za-z0-9_-]+\.|BiometricPrompt|otp|pin)\b)"
+)
+
+
 @dataclass(slots=True)
 class TimelineEvent:
     """Significant lifecycle, network, auth, or crash event on the timeline."""
@@ -91,6 +98,12 @@ class TimelineBuilder:
             return
 
         msg = entry.message
+        if (
+            entry.tag not in ("TOMBSTONE", "ANR", "am_proc_start")
+            and _TIMELINE_PREFILTER_RE.search(msg) is None
+        ):
+            return
+
         event_type: str | None = None
         summary = msg[:140]
 
@@ -98,16 +111,16 @@ class TimelineBuilder:
             event_type = "crash"
         elif _APP_START_RE.search(msg) or entry.tag == "am_proc_start":
             event_type = "app_start"
-        elif _ACTIVITY_RE.search(msg):
-            event_type = "activity_transition"
-            m = _ACTIVITY_RE.search(msg)
-            if m:
-                comp = m.group(1) or m.group(2)
+        else:
+            act_m = _ACTIVITY_RE.search(msg)
+            if act_m:
+                event_type = "activity_transition"
+                comp = act_m.group(1) or act_m.group(2)
                 summary = f"Activity -> {comp}"
-        elif _NETWORK_RE.search(msg):
-            event_type = "network_call"
-        elif _AUTH_RE.search(msg):
-            event_type = "auth_event"
+            elif _NETWORK_RE.search(msg):
+                event_type = "network_call"
+            elif _AUTH_RE.search(msg):
+                event_type = "auth_event"
 
         if event_type is not None:
             self.events.append(

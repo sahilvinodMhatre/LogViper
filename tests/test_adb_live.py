@@ -135,3 +135,50 @@ def test_list_installed_packages_parses_and_sorts(monkeypatch: pytest.MonkeyPatc
     pkgs = adb_live.list_installed_packages("adb", serial="emu-1", third_party_only=True)
     assert pkgs == ["com.alpha.wallet", "com.zeta.bank"]
     assert calls[0] == ["adb", "-s", "emu-1", "shell", "pm", "list", "packages", "-3"]
+
+
+def test_adb_live_source_tail_flag_and_reconnect_on_eof(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(adb_live, "discover_adb", lambda p=None: "adb")
+    monkeypatch.setattr(adb_live, "resolve_package_pids", lambda adb_bin, pkg, serial=None: {1000})
+    monkeypatch.setattr(adb_live.time, "sleep", lambda _s: None)
+
+    src_tail = adb_live.AdbLiveSource(package="com.demo.app", serial="emu-1", buffers="main", tail_lines=1)
+    assert "-T" in src_tail.build_logcat_command("adb")
+    src_full = adb_live.AdbLiveSource(package="com.demo.app", serial="emu-1", buffers="main", tail_lines=None)
+    assert "-T" not in src_full.build_logcat_command("adb")
+
+    spawn_calls = {"n": 0}
+
+    class FakePopenReconnect:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            spawn_calls["n"] += 1
+            if spawn_calls["n"] == 1:
+                self.stdout = io.BytesIO(
+                    b"12-13 14:20:00.100  1000  1000 E AndroidRuntime: FATAL EXCEPTION: main\n"
+                )
+                self.stderr = io.BytesIO(b"read: unexpected EOF!\n")
+                self._rc = 1
+            else:
+                self.stdout = io.BytesIO(
+                    b"12-13 14:20:05.100  1000  1000 D Auth    : password=AfterReconnect99\n"
+                )
+                self.stderr = io.BytesIO(b"")
+                self._rc = 0
+
+        def poll(self) -> int | None:
+            return self._rc
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self._rc
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(adb_live.subprocess, "Popen", FakePopenReconnect)
+    entries = list(src_tail.read_entries(mapper=PidPackageMapper(target_package="com.demo.app")))
+    assert spawn_calls["n"] == 2
+    assert len(entries) == 2
+    assert "AfterReconnect99" in entries[1].message

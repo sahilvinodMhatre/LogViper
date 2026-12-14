@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 from logviper.config import LogViperConfig
 from logviper.correlate.session import reconstruct_sessions
 from logviper.correlate.timeline import DebugBurstAnomaly, TagNoiseStat, TimelineEvent
-from logviper.models import Finding, Severity
+from logviper.models import Finding, LogEntry, Severity
 from logviper.pipeline import AnalysisResult, PipelineTelemetry
 from logviper.scoring.cvss import enrich_standards_and_cvss
 from logviper.scoring.dedupe import merge_findings
@@ -56,6 +57,8 @@ class SavedSession(BaseModel):
     total_entries_scanned: int = 0
     total_raw_hits: int = 0
     crash_checkpoints: int = 0
+    log_file: str | None = None
+    stored_log_lines: int = 0
     level_counts: dict[str, int] = Field(default_factory=dict)
     buffer_counts: dict[str, int] = Field(default_factory=dict)
     pid_mappings: dict[int, str] = Field(default_factory=dict)
@@ -67,6 +70,45 @@ class SavedSession(BaseModel):
 
 def _session_file(sessions_dir: str | Path, session_id: str) -> Path:
     return Path(sessions_dir) / f"{sanitize_session_id(session_id)}.json"
+
+
+def session_log_path(sessions_dir: str | Path, session_id: str) -> Path:
+    """Return the raw log file path associated with `session_id`."""
+    return Path(sessions_dir) / f"{sanitize_session_id(session_id)}.log"
+
+
+class SessionLogWriter:
+    """Line-buffered streaming writer storing real captured logs for a session."""
+
+    def __init__(self, path: str | Path, *, fresh: bool = False) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        mode = "w" if fresh else "a"
+        self._fh = self.path.open(mode, buffering=1, encoding="utf-8", errors="replace")
+        self.lines_written = 0
+
+    def write_entry(self, entry: LogEntry) -> None:
+        """Append the real raw log line from `entry` to the session log file."""
+        raw = entry.raw_line if entry.raw_line else entry.message
+        if not raw:
+            return
+        self._fh.write(raw)
+        if not raw.endswith("\n"):
+            self._fh.write("\n")
+        self.lines_written += 1
+
+    def flush(self) -> None:
+        """Flush buffered writes to disk."""
+        if not self._fh.closed:
+            self._fh.flush()
+
+    def close(self) -> None:
+        """Flush and close the underlying log file."""
+        if not self._fh.closed:
+            try:
+                self._fh.flush()
+            finally:
+                self._fh.close()
 
 
 def list_saved_sessions(sessions_dir: str | Path) -> list[SavedSession]:
@@ -108,6 +150,75 @@ def save_session(session: SavedSession, sessions_dir: str | Path) -> Path:
     tmp_path.write_text(session.model_dump_json(indent=2), encoding="utf-8")
     tmp_path.replace(out_path)
     return out_path
+
+
+def _is_dedicated_session_report_dir(
+    report_dir: Path,
+    session_id: str,
+    other_sessions: list[SavedSession],
+) -> bool:
+    """Return True if `report_dir` appears exclusive to `session_id` and safe to remove."""
+    try:
+        resolved = report_dir.resolve()
+    except OSError:
+        return False
+    if not resolved.is_dir():
+        return False
+    # Never delete CWD, home, or generic top-level ./report directory
+    if resolved in {Path.cwd().resolve(), Path.home().resolve(), Path("report").resolve()}:
+        return False
+    if any(
+        s.session_id != session_id and Path(s.output_dir).resolve() == resolved
+        for s in other_sessions
+    ):
+        return False
+    return resolved.name.lower() == sanitize_session_id(session_id).lower()
+
+
+def delete_session(
+    session_name_or_id: str,
+    sessions_dir: str | Path,
+    *,
+    delete_reports: bool = False,
+) -> SavedSession | None:
+    """Delete a saved session's JSON state, real raw log file, and optionally its report folder."""
+    target = load_session(session_name_or_id, sessions_dir)
+    if target is None:
+        return None
+
+    json_path = _session_file(sessions_dir, target.session_id)
+    if json_path.is_file():
+        json_path.unlink()
+
+    candidate_logs = {session_log_path(sessions_dir, target.session_id)}
+    if target.log_file:
+        candidate_logs.add(Path(target.log_file))
+    for log_p in candidate_logs:
+        if log_p.is_file():
+            log_p.unlink()
+
+    if delete_reports and target.output_dir:
+        remaining = list_saved_sessions(sessions_dir)
+        out_p = Path(target.output_dir)
+        if _is_dedicated_session_report_dir(out_p, target.session_id, remaining):
+            shutil.rmtree(out_p, ignore_errors=True)
+
+    return target
+
+
+def delete_all_sessions(
+    sessions_dir: str | Path,
+    *,
+    delete_reports: bool = False,
+) -> list[SavedSession]:
+    """Delete all saved sessions in `sessions_dir` and return the removed sessions."""
+    existing = list_saved_sessions(sessions_dir)
+    removed: list[SavedSession] = []
+    for sess in existing:
+        deleted = delete_session(sess.session_id, sessions_dir, delete_reports=delete_reports)
+        if deleted is not None:
+            removed.append(deleted)
+    return removed
 
 
 def _rebuild_noisy_leakers(findings: list[Finding]) -> list[TagNoiseStat]:
@@ -195,6 +306,8 @@ def merge_result_into_session(
     trigger: str = "completed",
     started_at: datetime | None = None,
     record_run: bool = True,
+    log_file: str | None = None,
+    stored_log_lines: int | None = None,
 ) -> tuple[SavedSession, AnalysisResult]:
     """Merge `new_result` into `session` (deduplicating and sublisting instances) and return combined AnalysisResult."""
     now = datetime.now(timezone.utc)
@@ -292,6 +405,11 @@ def merge_result_into_session(
 
     if trigger == "crash_checkpoint":
         session.crash_checkpoints += 1
+
+    if log_file is not None:
+        session.log_file = log_file
+    if stored_log_lines is not None:
+        session.stored_log_lines = stored_log_lines
 
     session.findings = scored
     session.pid_mappings = merged_pids

@@ -57,6 +57,7 @@ class PidPackageMapper:
 
     def __init__(self, target_package: str | None = None) -> None:
         self.target_package = canonical_package_name(target_package) if target_package else None
+        self._target_pkg_lower = self.target_package.lower() if self.target_package else None
         self._pid_to_pkg: dict[int, str] = {}
         self._pkg_to_pids: dict[str, set[int]] = {}
 
@@ -90,6 +91,15 @@ class PidPackageMapper:
         """Return all known PIDs currently mapped to `package`."""
         pkg = canonical_package_name(package)
         return set(self._pkg_to_pids.get(pkg, set()))
+
+    def has_pids_for_package(self, package: str) -> bool:
+        """Return True if at least one PID is currently mapped to `package`."""
+        pkg = (
+            self.target_package
+            if self.target_package and package == self.target_package
+            else canonical_package_name(package)
+        )
+        return bool(self._pkg_to_pids.get(pkg))
 
     def all_mappings(self) -> dict[int, str]:
         """Return a shallow copy of all PID -> package mappings."""

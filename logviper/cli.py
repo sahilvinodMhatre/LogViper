@@ -48,11 +48,15 @@ from logviper.sources.adb_live import (
 )
 from logviper.session_store import (
     SavedSession,
+    SessionLogWriter,
+    delete_all_sessions,
+    delete_session,
     list_saved_sessions,
     load_session,
     merge_result_into_session,
     sanitize_session_id,
     save_session,
+    session_log_path,
 )
 from logviper.sources.bugreport import BugreportSource
 from logviper.sources.file_source import (
@@ -366,6 +370,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Start a fresh session/report without merging previously saved findings.",
     )
+    live_p.add_argument(
+        "--tail",
+        type=int,
+        default=1,
+        help="Recent buffered lines to read before streaming live (default: 1; 0 = full ring buffer).",
+    )
     _add_report_flags(live_p)
 
     # bugreport
@@ -434,6 +444,58 @@ def build_parser() -> argparse.ArgumentParser:
     )
     redact_p.add_argument("log_file", help="Input log file to sanitize.")
     redact_p.add_argument("--out", required=True, help="Output path for sanitized log.")
+
+    # sessions
+    sess_p = subparsers.add_parser(
+        "sessions",
+        parents=[shared_parent],
+        help="List or delete saved persistent assessment sessions.",
+    )
+    sess_p.add_argument(
+        "--sessions-dir",
+        default=None,
+        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+    )
+    sess_sub = sess_p.add_subparsers(dest="sessions_action", metavar="ACTION")
+
+    sess_list_p = sess_sub.add_parser(
+        "list",
+        parents=[shared_parent],
+        help="List saved assessment sessions.",
+    )
+    sess_list_p.add_argument(
+        "--sessions-dir",
+        default=None,
+        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+    )
+
+    sess_del_p = sess_sub.add_parser(
+        "delete",
+        parents=[shared_parent],
+        help="Delete one or all saved assessment sessions.",
+    )
+    sess_del_p.add_argument(
+        "session_target",
+        nargs="?",
+        default=None,
+        help="Session name or ID to delete (omit when using --all).",
+    )
+    sess_del_p.add_argument(
+        "--all",
+        dest="delete_all",
+        action="store_true",
+        help="Delete all saved sessions.",
+    )
+    sess_del_p.add_argument(
+        "--with-reports",
+        action="store_true",
+        help="Also delete each session's dedicated report folder if present.",
+    )
+    sess_del_p.add_argument(
+        "--sessions-dir",
+        default=None,
+        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+    )
 
     return root
 
@@ -994,87 +1056,150 @@ def _is_interactive_tty(out_console: Console | None) -> bool:
     return (out_console is None or out_console is console) and sys.stdin.isatty()
 
 
+def _render_sessions_table(saved: list[SavedSession], out_console: Console) -> None:
+    tbl = Table(
+        title=f"Saved Assessment Sessions ({len(saved)})",
+        border_style="bright_cyan",
+        header_style="bold bright_cyan",
+    )
+    tbl.add_column("#", justify="right", style="bold yellow")
+    tbl.add_column("Session", style="bright_cyan")
+    tbl.add_column("Package", style="white")
+    tbl.add_column("Findings (Hits)", justify="right")
+    tbl.add_column("Runs", justify="right")
+    tbl.add_column("Updated", style="dim white")
+    for idx, s in enumerate(saved, start=1):
+        occ = sum(f.occurrences for f in s.findings)
+        tbl.add_row(
+            str(idx),
+            s.name,
+            s.target_package or "-",
+            f"{len(s.findings)} ({occ})",
+            str(len(s.runs)),
+            s.updated_at.strftime("%Y-%m-%d %H:%M"),
+        )
+    out_console.print(tbl)
+
+
+def _delete_session_interactive_choice(
+    target_token: str,
+    saved: list[SavedSession],
+    cfg: LogViperConfig,
+    out_console: Console,
+) -> bool:
+    """Resolve and delete one or all sessions from an interactive prompt token."""
+    token = target_token.strip()
+    if not token:
+        return False
+
+    if token.lower() == "all":
+        try:
+            confirm = out_console.input(
+                f"[bold red]Delete ALL {len(saved)} saved session(s)? [y/N]: [/bold red]"
+            ).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        if confirm not in {"y", "yes"}:
+            out_console.print("[dim white]Delete cancelled.[/dim white]")
+            return False
+        removed = delete_all_sessions(cfg.sessions_dir, delete_reports=True)
+        out_console.print(f"[accent]Deleted {len(removed)} session(s).[/accent]")
+        return True
+
+    target_id: str | None = None
+    if token.isdigit():
+        idx = int(token)
+        if 1 <= idx <= len(saved):
+            target_id = saved[idx - 1].session_id
+        else:
+            out_console.print(f"[high]Number out of range (1-{len(saved)}).[/high]")
+            return False
+    else:
+        target_id = token
+
+    deleted = delete_session(target_id, cfg.sessions_dir, delete_reports=True)
+    if deleted is None:
+        out_console.print(f"[medium]Session '{token}' not found.[/medium]")
+        return False
+    out_console.print(f"[accent]Deleted session '[bold]{deleted.name}[/bold]'.[/accent]")
+    return True
+
+
 def _select_session_interactively(
     cfg: LogViperConfig,
     out_console: Console,
 ) -> tuple[SavedSession | None, str | None, bool]:
-    """Prompt the user to save to a new session or resume a previously stored session."""
-    saved = list_saved_sessions(cfg.sessions_dir)
-    if saved:
-        tbl = Table(
-            title=f"Saved Assessment Sessions ({len(saved)})",
-            border_style="bright_cyan",
-            header_style="bold bright_cyan",
-        )
-        tbl.add_column("#", justify="right", style="bold yellow")
-        tbl.add_column("Session", style="bright_cyan")
-        tbl.add_column("Package", style="white")
-        tbl.add_column("Findings (Hits)", justify="right")
-        tbl.add_column("Runs", justify="right")
-        tbl.add_column("Updated", style="dim white")
-        for idx, s in enumerate(saved, start=1):
-            occ = sum(f.occurrences for f in s.findings)
-            tbl.add_row(
-                str(idx),
-                s.name,
-                s.target_package or "-",
-                f"{len(s.findings)} ({occ})",
-                str(len(s.runs)),
-                s.updated_at.strftime("%Y-%m-%d %H:%M"),
+    """Prompt the user to save to a new session, resume, or delete a stored session."""
+    while True:
+        saved = list_saved_sessions(cfg.sessions_dir)
+        if saved:
+            _render_sessions_table(saved, out_console)
+            prompt = (
+                f"[bold bright_cyan]Session — [N]ew session, [1-{len(saved)}] resume, "
+                "[D]elete session, or [S]kip [N]: [/bold bright_cyan]"
             )
-        out_console.print(tbl)
-        prompt = (
-            f"[bold bright_cyan]Session — [N]ew session, [1-{len(saved)}] resume stored session, "
-            "or [S]kip [N]: [/bold bright_cyan]"
-        )
-    else:
-        prompt = (
-            "[bold bright_cyan]Save findings in a persistent session? [Y/n] "
-            "(or enter session name): [/bold bright_cyan]"
-        )
+        else:
+            prompt = (
+                "[bold bright_cyan]Save findings in a persistent session? [Y/n] "
+                "(or enter session name): [/bold bright_cyan]"
+            )
 
-    try:
-        choice = out_console.input(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        return None, None, False
-
-    low = choice.lower()
-    if low in {"s", "skip", "n", "no"} and (not saved or low in {"s", "skip"}):
-        return None, None, False
-
-    if saved and choice.isdigit():
-        idx = int(choice)
-        if 1 <= idx <= len(saved):
-            chosen = saved[idx - 1]
-            out_console.print(f"[accent]Resuming stored session:[/accent] [bold]{chosen.name}[/bold]")
-            return chosen, chosen.name, True
-        out_console.print(f"[medium]Selection out of range; starting a new session.[/medium]")
-
-    default_name = datetime.now().strftime("session_%Y%m%d_%H%M%S")
-    if saved and low in {"", "n", "new"}:
         try:
-            entered = out_console.input(
-                f"[bold bright_cyan]New session name [{default_name}]: [/bold bright_cyan]"
-            ).strip()
+            choice = out_console.input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
             return None, None, False
-        return None, (entered or default_name), True
 
-    if not saved and low in {"", "y", "yes"}:
-        try:
-            entered = out_console.input(
-                f"[bold bright_cyan]Session name [{default_name}]: [/bold bright_cyan]"
-            ).strip()
-        except (EOFError, KeyboardInterrupt):
+        low = choice.lower()
+        if saved and (low in {"d", "del", "delete"} or low.startswith(("d ", "del ", "delete "))):
+            parts = choice.split(maxsplit=1)
+            target_arg = parts[1].strip() if len(parts) > 1 else ""
+            if not target_arg:
+                try:
+                    target_arg = out_console.input(
+                        f"[bold bright_cyan]Enter session # or name to delete (1-{len(saved)}, 'all', or Enter to cancel): [/bold bright_cyan]"
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    continue
+            if target_arg:
+                _delete_session_interactive_choice(target_arg, saved, cfg, out_console)
+            continue
+
+        if low in {"s", "skip", "n", "no"} and (not saved or low in {"s", "skip"}):
             return None, None, False
-        return None, (entered or default_name), True
 
-    # User entered a custom session name directly
-    existing = load_session(choice, cfg.sessions_dir)
-    if existing is not None:
-        out_console.print(f"[accent]Resuming stored session:[/accent] [bold]{existing.name}[/bold]")
-        return existing, existing.name, True
-    return None, choice, True
+        if saved and choice.isdigit():
+            idx = int(choice)
+            if 1 <= idx <= len(saved):
+                chosen = saved[idx - 1]
+                out_console.print(f"[accent]Resuming stored session:[/accent] [bold]{chosen.name}[/bold]")
+                return chosen, chosen.name, True
+            out_console.print("[medium]Selection out of range; starting a new session.[/medium]")
+
+        default_name = datetime.now().strftime("session_%Y%m%d_%H%M%S")
+        if saved and low in {"", "n", "new"}:
+            try:
+                entered = out_console.input(
+                    f"[bold bright_cyan]New session name [{default_name}]: [/bold bright_cyan]"
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                return None, None, False
+            return None, (entered or default_name), True
+
+        if not saved and low in {"", "y", "yes"}:
+            try:
+                entered = out_console.input(
+                    f"[bold bright_cyan]Session name [{default_name}]: [/bold bright_cyan]"
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                return None, None, False
+            return None, (entered or default_name), True
+
+        # User entered a custom session name directly
+        existing = load_session(choice, cfg.sessions_dir)
+        if existing is not None:
+            out_console.print(f"[accent]Resuming stored session:[/accent] [bold]{existing.name}[/bold]")
+            return existing, existing.name, True
+        return None, choice, True
 
 
 def _load_report_findings_if_same_package(
@@ -1247,6 +1372,7 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
                     findings=prior_report_findings,
                 )
 
+    tail_val = getattr(args, "tail", 1)
     source = AdbLiveSource(
         package=package,
         serial=serial,
@@ -1256,6 +1382,7 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
         default_year=cfg.default_year,
         max_line_bytes=cfg.max_line_bytes,
         strict_package=args.strict_package,
+        tail_lines=None if tail_val is not None and tail_val <= 0 else tail_val,
     )
     mapper = PidPackageMapper(target_package=package)
     pipeline = AnalysisPipeline(config=cfg, target_package=package, mapper=mapper)
@@ -1265,6 +1392,22 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
         dev_now = get_device_timestamp(adb_bin, serial=serial)
         if dev_now is not None:
             crash_after = dev_now - timedelta(seconds=3)
+
+    session_log_writer: SessionLogWriter | None = None
+    session_log_file_str: str | None = None
+    prior_stored_lines = 0
+    if use_session and session_name:
+        sess_slug = active_session.session_id if active_session else sanitize_session_id(session_name)
+        log_path = session_log_path(cfg.sessions_dir, sess_slug)
+        session_log_writer = SessionLogWriter(log_path, fresh=fresh)
+        session_log_file_str = str(log_path)
+        if not fresh and active_session is not None:
+            prior_stored_lines = active_session.stored_log_lines
+
+    crash_checkpoint_count = active_session.crash_checkpoints if active_session is not None else 0
+
+    def _total_stored_log_lines() -> int:
+        return prior_stored_lines + (session_log_writer.lines_written if session_log_writer else 0)
 
     def _print_live_finding(finding: object) -> None:
         from logviper.models import Finding as FindingModel
@@ -1284,40 +1427,57 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
         )
 
     def _on_crash_checkpoint(snapshot: AnalysisResult) -> None:
-        nonlocal active_session
+        nonlocal crash_checkpoint_count
         out_console.print(
             "\n[bold red][CRASH AUTO-SAVE][/bold red] Target app crash detected — "
             "saving safety checkpoint to session and report..."
         )
-        if use_session and session_name:
-            sess_copy = active_session.model_copy(deep=True) if active_session else None
-            updated_snap, combined_snap = merge_result_into_session(
-                sess_copy,
-                snapshot,
-                session_name=session_name,
-                target_package=package,
-                serial=serial,
-                output_dir=cfg.output_dir,
-                config=cfg,
-                trigger="crash_checkpoint",
-                started_at=run_started_at,
-                record_run=False,
-            )
-            save_session(updated_snap, cfg.sessions_dir)
-            if active_session is not None:
-                active_session.crash_checkpoints += 1
-            export_res = combined_snap
-        else:
-            export_res = snapshot
+        try:
+            if session_log_writer is not None:
+                session_log_writer.flush()
+            if use_session and session_name:
+                sess_copy = active_session.model_copy(deep=True) if active_session else None
+                if sess_copy is not None:
+                    sess_copy.crash_checkpoints = crash_checkpoint_count
+                updated_snap, combined_snap = merge_result_into_session(
+                    sess_copy,
+                    snapshot,
+                    session_name=session_name,
+                    target_package=package,
+                    serial=serial,
+                    output_dir=cfg.output_dir,
+                    config=cfg,
+                    trigger="crash_checkpoint",
+                    started_at=run_started_at,
+                    record_run=False,
+                    log_file=session_log_file_str,
+                    stored_log_lines=_total_stored_log_lines(),
+                )
+                if sess_copy is None:
+                    updated_snap.crash_checkpoints = crash_checkpoint_count + 1
+                crash_checkpoint_count = updated_snap.crash_checkpoints
+                save_session(updated_snap, cfg.sessions_dir)
+                export_res = combined_snap
+            else:
+                crash_checkpoint_count += 1
+                export_res = snapshot
 
-        _export_reports(
-            export_res,
-            cfg,
-            package,
-            out_console,
-            write_evidence_store=bool(getattr(args, "evidence_store", False)),
-            evidence_passphrase=getattr(args, "evidence_passphrase", None),
-        )
+            _export_reports(
+                export_res,
+                cfg,
+                package,
+                out_console,
+                write_evidence_store=bool(getattr(args, "evidence_store", False)),
+                evidence_passphrase=getattr(args, "evidence_passphrase", None),
+            )
+            out_console.print(
+                "[accent]Crash checkpoint saved — continuing live logcat monitoring "
+                "(press Ctrl+C to stop and finalize)...[/accent]"
+            )
+        except Exception as exc:
+            out_console.print(
+                f"[medium]Warning: crash checkpoint save failed ({exc}); continuing live capture...[/medium]"
+            )
 
     out_console.print(
         Panel(
@@ -1349,12 +1509,19 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
                 on_finding=_print_live_finding,
                 on_crash=_on_crash_checkpoint,
                 crash_after=crash_after,
+                on_entry=session_log_writer.write_entry if session_log_writer is not None else None,
             )
         finally:
             source.stop()
+            if session_log_writer is not None:
+                session_log_writer.close()
 
         if use_session and session_name:
             run_trigger = "manual_stop" if sig_state["stopping"] else "completed"
+            if active_session is not None:
+                active_session.crash_checkpoints = max(
+                    active_session.crash_checkpoints, crash_checkpoint_count
+                )
             updated_session, combined_result = merge_result_into_session(
                 active_session,
                 result,
@@ -1366,13 +1533,18 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
                 trigger=run_trigger,
                 started_at=run_started_at,
                 record_run=True,
+                log_file=session_log_file_str,
+                stored_log_lines=_total_stored_log_lines(),
             )
+            if updated_session.crash_checkpoints < crash_checkpoint_count:
+                updated_session.crash_checkpoints = crash_checkpoint_count
             sess_path = save_session(updated_session, cfg.sessions_dir)
             result = combined_result
             out_console.print(
                 f"[accent]Saved session '[bold]{updated_session.name}[/bold]' "
                 f"(run #{len(updated_session.runs)}, {len(result.findings)} unique finding(s) / "
-                f"{sum(f.occurrences for f in result.findings)} total hits)[/accent] -> {sess_path.resolve()}"
+                f"{sum(f.occurrences for f in result.findings)} total hits, "
+                f"{updated_session.stored_log_lines} log line(s))[/accent] -> {sess_path.resolve()}"
             )
 
         if "console" in [f.lower() for f in cfg.output_formats]:
@@ -1555,6 +1727,36 @@ def _handle_redact(args: argparse.Namespace, cfg: LogViperConfig, out_console: C
     return 0
 
 
+def _handle_sessions(args: argparse.Namespace, cfg: LogViperConfig, out_console: Console) -> int:
+    action = getattr(args, "sessions_action", None) or "list"
+    if action == "list":
+        saved = list_saved_sessions(cfg.sessions_dir)
+        if not saved:
+            out_console.print(f"[muted]No saved sessions found in {Path(cfg.sessions_dir).resolve()}.[/muted]")
+            return 0
+        _render_sessions_table(saved, out_console)
+        return 0
+
+    if action == "delete":
+        with_reports = bool(getattr(args, "with_reports", False))
+        if getattr(args, "delete_all", False):
+            removed = delete_all_sessions(cfg.sessions_dir, delete_reports=with_reports)
+            out_console.print(
+                f"[accent]Deleted {len(removed)} session(s) from {Path(cfg.sessions_dir).resolve()}.[/accent]"
+            )
+            return 0
+        target = getattr(args, "session_target", None)
+        if not target:
+            raise ValueError("Specify a session name/ID or pass --all to delete all sessions.")
+        deleted = delete_session(str(target), cfg.sessions_dir, delete_reports=with_reports)
+        if deleted is None:
+            raise FileNotFoundError(f"Saved session not found: {target}")
+        out_console.print(f"[accent]Deleted session '[bold]{deleted.name}[/bold]'.[/accent]")
+        return 0
+
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, out_console: Console | None = None) -> int:
     """CLI main entry point."""
     active_console = out_console or console
@@ -1596,6 +1798,7 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
                     sessions_dir=None,
                     spawn=None,
                     fresh=False,
+                    tail=1,
                     dry_run=args.dry_run,
                 )
                 try:
@@ -1649,6 +1852,10 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
             overrides["rules_dirs"] = [args.rules_dir]
         if args.allowlist_path:
             overrides["allowlist_path"] = args.allowlist_path
+    elif args.command == "sessions":
+        overrides = {
+            "sessions_dir": getattr(args, "sessions_dir", None),
+        }
 
     try:
         cfg = load_config(args.config_path, overrides=overrides)
@@ -1676,6 +1883,8 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
             return _handle_diff(args, active_console)
         if args.command == "redact":
             return _handle_redact(args, cfg, active_console)
+        if args.command == "sessions":
+            return _handle_sessions(args, cfg, active_console)
     except (FileNotFoundError, NotADirectoryError, AdbError) as exc:
         active_console.print(f"[critical]Input error:[/critical] {exc}")
         return 2

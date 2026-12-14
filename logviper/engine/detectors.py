@@ -228,6 +228,9 @@ def detect_credit_card_luhn(entry: LogEntry, rule: Rule) -> list[DetectorHit]:
     msg = entry.message
     if len(msg) < 13:
         return []
+    # Fast digit pre-check: PANs always have at least 13 decimal digits
+    if sum(1 for ch in msg if "0" <= ch <= "9") < 13:
+        return []
     has_list_noise = bool(_CARD_LIST_NOISE_RE.search(msg)) and not bool(_CARD_CONTEXT_RE.search(msg))
     if has_list_noise:
         return []

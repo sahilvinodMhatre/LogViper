@@ -91,7 +91,7 @@ def is_entry_in_target_scope(
     base_tag = entry.tag.split("[", 1)[0] if entry.tag else ""
     if entry.pid == 0 or entry.tag in _OS_DAEMON_TAGS or base_tag in _OS_DAEMON_TAGS:
         return False
-    if mapper.pids_for_package(target_package):
+    if mapper.has_pids_for_package(target_package):
         return False
     return True
 
@@ -324,6 +324,7 @@ class AnalysisPipeline:
         on_finding: Callable[[Finding], None] | None = None,
         on_crash: Callable[[AnalysisResult], None] | None = None,
         crash_after: datetime | None = None,
+        on_entry: Callable[[LogEntry], None] | None = None,
     ) -> AnalysisResult:
         """Execute the full streaming detection, correlation, and scoring pipeline."""
         flow_tagger = FlowTagger()
@@ -335,13 +336,17 @@ class AnalysisPipeline:
         hint_entries: list[LogEntry] = []
         raw_findings: list[Finding] = []
         crash_state: dict[str, object] = {"pending": False, "countdown": 0, "last_line": -100}
+        scope_cache: dict[str, object] = {"entry_id": None, "in_scope": True}
+        has_finding_hooks = bool(self.plugin_manager.registry.on_finding_hooks)
 
-        seq_keywords = {
-            str(kw).lower()
-            for r in self.sequence_rules
-            for step in r.match.sequence_steps
-            for kw in (step.get("keywords") or [])
-        }
+        seq_keywords = tuple(
+            {
+                str(kw).lower()
+                for r in self.sequence_rules
+                for step in r.match.sequence_steps
+                for kw in (step.get("keywords") or [])
+            }
+        )
         has_seq_without_kw = any(
             not any(step.get("keywords") for step in r.match.sequence_steps)
             for r in self.sequence_rules
@@ -361,6 +366,33 @@ class AnalysisPipeline:
             )
             on_crash(snapshot)
 
+        def _should_evaluate(entry: LogEntry) -> bool:
+            if scope_cache["entry_id"] == id(entry):
+                return bool(scope_cache["in_scope"])
+            return is_entry_in_target_scope(
+                entry,
+                self.mapper,
+                self.target_package,
+                include_all_processes=self.config.include_all_processes,
+            )
+
+        def _handle_immediate_match(finding: Finding) -> None:
+            if on_finding is None:
+                return
+            if finding.evidence_lines:
+                ev_entry = finding.evidence_lines[0].entry
+                finding.flow_context = flow_tagger.flow_at(
+                    ev_entry.line_no,
+                    ev_entry.pid,
+                    source_file=ev_entry.source_file,
+                )
+            if has_finding_hooks:
+                hooked_f = self.plugin_manager.run_on_finding(finding)
+                if hooked_f is None:
+                    return
+                finding = hooked_f
+            on_finding(finding)
+
         def _observed_entries() -> Iterator[LogEntry]:
             for entry in entries:
                 if self.plugin_manager.registry.on_entry_hooks:
@@ -369,8 +401,21 @@ class AnalysisPipeline:
                         continue
                     entry = hooked
 
+                if on_entry is not None:
+                    on_entry(entry)
+
                 self.mapper.enrich(entry)
-                flow = flow_tagger.observe(entry)
+
+                in_scope = is_entry_in_target_scope(
+                    entry,
+                    self.mapper,
+                    self.target_package,
+                    include_all_processes=self.config.include_all_processes,
+                )
+                scope_cache["entry_id"] = id(entry)
+                scope_cache["in_scope"] = in_scope
+
+                flow = flow_tagger.observe(entry) if in_scope else None
                 timeline.observe(entry, flow=flow)
 
                 telemetry.total_entries += 1
@@ -387,18 +432,14 @@ class AnalysisPipeline:
                 if len(telemetry.preview_entries) < preview_limit:
                     telemetry.preview_entries.append(entry)
 
-                keep_for_seq = has_seq_without_kw or (
-                    bool(seq_keywords)
-                    and any(kw in entry.message.lower() for kw in seq_keywords)
-                )
-                in_scope = is_entry_in_target_scope(
-                    entry,
-                    self.mapper,
-                    self.target_package,
-                    include_all_processes=self.config.include_all_processes,
-                )
-                if in_scope and (keep_for_seq or _CHAIN_HINT_RE.search(entry.message)):
-                    hint_entries.append(entry)
+                if in_scope:
+                    msg_lower = entry.message.lower()
+                    keep_for_seq = has_seq_without_kw or (
+                        bool(seq_keywords)
+                        and any(kw in msg_lower for kw in seq_keywords)
+                    )
+                    if keep_for_seq or _CHAIN_HINT_RE.search(entry.message):
+                        hint_entries.append(entry)
 
                 if on_crash is not None:
                     if is_target_crash_entry(
@@ -420,12 +461,8 @@ class AnalysisPipeline:
         try:
             for finding in self.engine.scan(
                 _observed_entries(),
-                should_evaluate=lambda e: is_entry_in_target_scope(
-                    e,
-                    self.mapper,
-                    self.target_package,
-                    include_all_processes=self.config.include_all_processes,
-                ),
+                should_evaluate=_should_evaluate,
+                on_match=_handle_immediate_match if on_finding is not None else None,
             ):
                 if finding.evidence_lines:
                     ev_entry = finding.evidence_lines[0].entry
@@ -434,14 +471,12 @@ class AnalysisPipeline:
                         ev_entry.pid,
                         source_file=ev_entry.source_file,
                     )
-                if self.plugin_manager.registry.on_finding_hooks:
+                if has_finding_hooks:
                     hooked_f = self.plugin_manager.run_on_finding(finding)
                     if hooked_f is None:
                         continue
                     finding = hooked_f
                 raw_findings.append(finding)
-                if on_finding is not None:
-                    on_finding(finding)
                 if (
                     on_crash is not None
                     and finding.rule_id in {"LH-CRASH-001", "LH-CRASH-002", "LH-CRASH-003"}
