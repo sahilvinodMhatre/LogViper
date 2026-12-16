@@ -10,9 +10,9 @@
   mastg_ref: [MASTG-TEST-0006]
   match:
     type: regex
-    pattern: '(?i)\b(?:pass(?:word|wd|code|phrase)?|pwd|user_pass|login_pass|user_?secret|secret(?:[ _]key)?)\b["'']?\s*[:=]\s*["'']?([^\s"'',&}\]()]{3,})'
+    pattern: '(?i)\b(?:pass(?:word|wd|code|phrase)?|pwd|user_?pass|login_?pass|user_?secret|secret(?:[ _]?key)?)\b["'']?(?:\s*[:=]\s*|\s*->\s*|\s+is\s+(?!not\b|null\b|none\b|empty\b|missing\b|invalid\b|required\b|set\b|unset\b))["'']?((?<=[''"])[^"''\r\n]{3,}(?=[''"])|[^\s"'',&}\]()]{3,})'
     capture_group: 1
-    keywords: [pass, pwd, secret]
+    keywords: [pass, pwd, secret, secret_key, secretkey]
   where:
     levels: [V, D, I, W, E, F]
     min_length: 3
@@ -37,8 +37,8 @@
   mastg_ref: [MASTG-TEST-0006]
   match:
     type: json_path
-    json_keys: [password, passwd, pwd, passcode, passphrase, secret, user_password, current_password, new_password, confirm_password]
-    keywords: [password, passwd, pwd, passcode, passphrase, secret]
+    json_keys: [password, passwd, pwd, passcode, passphrase, secret, secret_key, secretkey, user_password, current_password, new_password, confirm_password]
+    keywords: [password, passwd, pwd, passcode, passphrase, secret, secret_key, secretkey]
   where:
     min_length: 3
   validators: [not_placeholder, not_masked]

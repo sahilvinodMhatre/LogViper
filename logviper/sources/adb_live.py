@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import re
 import shutil
@@ -9,14 +10,17 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Sequence
 
+from logviper.config import default_cache_dir
 from logviper.enrich.pid_map import PidPackageMapper, canonical_package_name, package_matches
 from logviper.models import LogEntry, LogFormat
 from logviper.parsing.parser import LogcatParser
+from logviper.sources.apk_label import extract_app_label_from_remote_apk
 
 
 class AdbError(RuntimeError):
@@ -163,8 +167,11 @@ _LEADING_PKG_TLDS = frozenset(
 _TRAILING_PKG_NOISE = frozenset({"app", "android", "mobile"})
 _DUMPSYS_PKG_RE = re.compile(r"^\s*Package\s+\[([^\]]+)\]")
 _DUMPSYS_LABEL_RE = re.compile(
-    r"\bnonLocalizedLabel=(.+?)(?:\s+(?:icon|flags|privateFlags|pkgFlags|hwFlags|theme|targetSdk)=|\s*$)"
+    r"\bnonLocalizedLabel=(.+?)(?:\s+(?:icon|flags|privateFlags|pkgFlags|hwFlags|theme|targetSdk|banner|logo)=|\s*$)"
 )
+_LABEL_RES_RE = re.compile(r"\blabelRes=0x([0-9a-fA-F]+)\b")
+_VERSION_CODE_RE = re.compile(r"\bversionCode=(\d+)\b")
+_QUERY_PKG_NAME_RE = re.compile(r"^\s*packageName=(\S+)\s*$")
 
 
 def app_name_from_package(package: str) -> str:
@@ -188,23 +195,16 @@ def app_name_from_package(package: str) -> str:
     return " ".join(words) or cleaned
 
 
-def resolve_package_names(
+def _run_adb_shell(
     adb_bin: str,
-    packages: Sequence[str],
+    shell_args: list[str],
     serial: str | None = None,
     timeout: float = 5.0,
-) -> dict[str, str]:
-    """Resolve human-readable app names for `packages` via `dumpsys package` with package fallback."""
-    names = {pkg: app_name_from_package(pkg) for pkg in packages}
-    if not packages:
-        return names
-
-    target_set = set(packages)
+) -> str | None:
     cmd = [adb_bin]
     if serial:
         cmd.extend(["-s", serial])
-    cmd.extend(["shell", "dumpsys", "package", "packages"])
-
+    cmd.extend(["shell", *shell_args])
     try:
         proc = subprocess.run(
             cmd,
@@ -216,27 +216,275 @@ def resolve_package_names(
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return names
-
+        return None
     if proc.returncode != 0 or not proc.stdout:
+        return None
+    return proc.stdout
+
+
+def _clean_nonlocalized_label(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() in {"null", "(null)", "none"}:
+        return None
+    return cleaned
+
+
+def _parse_label_res(line: str) -> int | None:
+    m = _LABEL_RES_RE.search(line)
+    if not m:
+        return None
+    val = int(m.group(1), 16)
+    return val if val != 0 else None
+
+
+def _parse_nonlocalized_label(line: str) -> str | None:
+    if "nonLocalizedLabel=" not in line:
+        return None
+    m = _DUMPSYS_LABEL_RE.search(line)
+    return _clean_nonlocalized_label(m.group(1) if m else None)
+
+
+def _query_launcher_activity_info(
+    adb_bin: str,
+    target_set: set[str],
+    serial: str | None = None,
+    timeout: float = 5.0,
+) -> dict[str, dict[str, object]]:
+    """Query launcher activities via `cmd package query-activities` for exact menu labels/resIDs."""
+    stdout = _run_adb_shell(
+        adb_bin,
+        [
+            "cmd",
+            "package",
+            "query-activities",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+        ],
+        serial=serial,
+        timeout=timeout,
+    )
+    if not stdout:
+        return {}
+
+    info: dict[str, dict[str, object]] = {}
+    section = ""
+    act_pkg: str | None = None
+    act_label: str | None = None
+    act_res: int | None = None
+    app_label: str | None = None
+    app_res: int | None = None
+
+    def _flush() -> None:
+        if not act_pkg or act_pkg not in target_set:
+            return
+        slot = info.setdefault(act_pkg, {})
+        if act_label and "launcher_label" not in slot:
+            slot["launcher_label"] = act_label
+        if act_res and "launcher_res" not in slot:
+            slot["launcher_res"] = act_res
+        if app_label and "app_label" not in slot:
+            slot["app_label"] = app_label
+        if app_res and "app_res" not in slot:
+            slot["app_res"] = app_res
+
+    for raw in stdout.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("Activity #"):
+            _flush()
+            section = ""
+            act_pkg = None
+            act_label = None
+            act_res = None
+            app_label = None
+            app_res = None
+            continue
+        if stripped == "ActivityInfo:":
+            section = "activity"
+            continue
+        if stripped == "ApplicationInfo:":
+            section = "application"
+            continue
+        if not section:
+            continue
+
+        pm = _QUERY_PKG_NAME_RE.match(stripped)
+        if pm:
+            pkg = pm.group(1).strip()
+            if section == "activity" or act_pkg is None:
+                act_pkg = pkg
+            continue
+
+        lbl = _parse_nonlocalized_label(stripped)
+        rid = _parse_label_res(stripped)
+        if section == "activity":
+            if lbl:
+                act_label = lbl
+            if rid:
+                act_res = rid
+        elif section == "application":
+            if lbl:
+                app_label = lbl
+            if rid:
+                app_res = rid
+
+    _flush()
+    return info
+
+
+def _list_package_apk_paths(
+    adb_bin: str,
+    target_set: set[str],
+    serial: str | None = None,
+    timeout: float = 8.0,
+) -> dict[str, str]:
+    """Return `{package: apk_path}` for packages in `target_set` via `pm list packages -f`."""
+    stdout = _run_adb_shell(adb_bin, ["pm", "list", "packages", "-f"], serial=serial, timeout=timeout)
+    if not stdout:
+        return {}
+    paths: dict[str, str] = {}
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if not line.startswith("package:") or "=" not in line:
+            continue
+        body = line[len("package:") :]
+        apk_path, pkg = body.rsplit("=", 1)
+        pkg = pkg.strip()
+        apk_path = apk_path.strip()
+        if pkg in target_set and apk_path:
+            paths[pkg] = apk_path
+    return paths
+
+
+def _load_app_name_cache() -> dict[str, str]:
+    cache_file = default_cache_dir() / "app_names.json"
+    if not cache_file.is_file():
+        return {}
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_app_name_cache(cache: dict[str, str]) -> None:
+    cache_file = default_cache_dir() / "app_names.json"
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(cache_file)
+    except Exception:
+        pass
+
+
+def resolve_package_names(
+    adb_bin: str,
+    packages: Sequence[str],
+    serial: str | None = None,
+    timeout: float = 5.0,
+) -> dict[str, str]:
+    """Resolve exact human-readable launcher app names for `packages` with package fallback."""
+    names = {pkg: app_name_from_package(pkg) for pkg in packages}
+    if not packages:
         return names
 
-    current_pkg: str | None = None
-    for line in proc.stdout.splitlines():
-        pkg_match = _DUMPSYS_PKG_RE.match(line)
-        if pkg_match:
-            candidate = pkg_match.group(1).strip()
-            current_pkg = candidate if candidate in target_set else None
+    target_set = set(packages)
+    pkg_meta = _query_launcher_activity_info(adb_bin, target_set, serial=serial, timeout=timeout)
+
+    dumpsys_out = _run_adb_shell(adb_bin, ["dumpsys", "package", "packages"], serial=serial, timeout=timeout)
+    if dumpsys_out:
+        current_pkg: str | None = None
+        for line in dumpsys_out.splitlines():
+            pkg_match = _DUMPSYS_PKG_RE.match(line)
+            if pkg_match:
+                candidate = pkg_match.group(1).strip()
+                current_pkg = candidate if candidate in target_set else None
+                continue
+            if current_pkg is None:
+                continue
+            slot = pkg_meta.setdefault(current_pkg, {})
+            if "versionCode=" in line and "version_code" not in slot:
+                vm = _VERSION_CODE_RE.search(line)
+                if vm:
+                    slot["version_code"] = vm.group(1)
+            lbl = _parse_nonlocalized_label(line)
+            if lbl and "app_label" not in slot:
+                slot["app_label"] = lbl
+            rid = _parse_label_res(line)
+            if rid and "app_res" not in slot:
+                slot["app_res"] = rid
+
+    unresolved: list[str] = []
+    for pkg in packages:
+        slot = pkg_meta.get(pkg, {})
+        launcher_lbl = slot.get("launcher_label")
+        app_lbl = slot.get("app_label")
+        launcher_res = slot.get("launcher_res")
+        if isinstance(launcher_lbl, str) and launcher_lbl:
+            names[pkg] = launcher_lbl
+        elif isinstance(app_lbl, str) and app_lbl and not launcher_res:
+            names[pkg] = app_lbl
+        else:
+            unresolved.append(pkg)
+
+    if not unresolved:
+        return names
+
+    apk_paths = _list_package_apk_paths(adb_bin, set(unresolved), serial=serial, timeout=max(timeout, 8.0))
+    if not apk_paths:
+        return names
+
+    cache = _load_app_name_cache()
+    cache_updated = False
+    to_fetch: list[tuple[str, str, tuple[int | None, int | None], str]] = []
+
+    for pkg in unresolved:
+        apk_path = apk_paths.get(pkg)
+        if not apk_path:
             continue
-        if current_pkg is None or "nonLocalizedLabel=" not in line:
+        slot = pkg_meta.get(pkg, {})
+        ver = str(slot.get("version_code") or "")
+        cache_key = f"{pkg}|{ver}|{apk_path}"
+        cached = cache.get(cache_key)
+        if cached:
+            names[pkg] = cached
             continue
-        label_match = _DUMPSYS_LABEL_RE.search(line)
-        if not label_match:
-            continue
-        label = label_match.group(1).strip()
-        if label and label.lower() not in {"null", "(null)", "none"}:
-            names[current_pkg] = label
-            current_pkg = None
+        l_res = slot.get("launcher_res")
+        a_res = slot.get("app_res")
+        known_ids = (
+            l_res if isinstance(l_res, int) else None,
+            a_res if isinstance(a_res, int) else None,
+        )
+        to_fetch.append((pkg, apk_path, known_ids, cache_key))
+
+    if to_fetch:
+        def _worker(item: tuple[str, str, tuple[int | None, int | None], str]) -> tuple[str, str, str | None]:
+            pkg, apk_p, known_ids, c_key = item
+            lbl = extract_app_label_from_remote_apk(
+                adb_bin,
+                apk_p,
+                known_res_ids=known_ids,
+                serial=serial,
+                timeout=max(timeout, 6.0),
+            )
+            return pkg, c_key, lbl
+
+        workers = min(6, len(to_fetch))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for pkg, c_key, lbl in pool.map(_worker, to_fetch):
+                if lbl:
+                    names[pkg] = lbl
+                    cache[c_key] = lbl
+                    cache_updated = True
+
+    if cache_updated:
+        _save_app_name_cache(cache)
 
     return names
 

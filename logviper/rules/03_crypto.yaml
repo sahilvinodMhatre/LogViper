@@ -81,9 +81,9 @@
   mastg_ref: [MASTG-TEST-0006]
   match:
     type: regex
-    pattern: '(?i)\b(?:aes_?iv|cipher_?iv|iv_?(?:hex|b64|bytes)?|kdf_?salt|pbkdf2_?salt)\b["'']?\s*[:=]\s*["'']?([A-Za-z0-9+/=_-]{12,}|[0-9a-fA-F]{16,})'
+    pattern: '(?i)\b(?:secret[ _]?iv|aes_?iv|cipher_?iv|enc(?:ryption)?_?iv|gcm_?iv|cbc_?iv|iv_?(?:hex|b64|bytes)?|kdf_?salt|pbkdf2_?salt|secret[ _]?salt|iv)\b["'']?(?:\s*[:=]\s*|\s*->\s*|\s+is\s+(?!not\b|null\b|none\b|empty\b|missing\b|invalid\b|required\b|set\b|unset\b))["'']?((?<=[''"])[^"''\r\n]{4,}(?=[''"])|[A-Za-z0-9+/=_-]{4,})'
     capture_group: 1
-    keywords: [aes_iv, cipher_iv, iv_hex, iv_b64, kdf_salt, pbkdf2_salt]
+    keywords: [secret_iv, secretiv, secret iv, aes_iv, cipher_iv, enc_iv, encryption_iv, gcm_iv, cbc_iv, iv_hex, iv_b64, iv_bytes, kdf_salt, pbkdf2_salt, secret_salt, 'iv:', 'iv=', 'iv :', 'iv =', 'iv->', '"iv', "'iv"]
   validators: [not_placeholder, not_masked]
   context_lines: 3
   mask: {keep_prefix: 3, keep_suffix: 2}
@@ -372,7 +372,7 @@
   match:
     type: entropy
     entropy_threshold: 3.9
-    keywords: [secret, token, credential, api_key, apikey, signing, hmac]
+    keywords: [secret, secret_key, secret_iv, token, credential, api_key, apikey, signing, hmac, 'key:', 'key=', 'iv:', 'iv=']
   where:
     min_length: 20
   validators: [not_placeholder, not_masked, not_uuid, not_version_string]
@@ -433,3 +433,52 @@
   references:
     - https://mas.owasp.org/MASTG/tests/android/MASVS-CRYPTO/MASTG-TEST-0015/
   tags: [crypto, prng, static-iv]
+
+- id: LH-CRYPTO-019
+  title: Secret, cryptographic, or generic key value exposed in log
+  category: crypto
+  severity: high
+  confidence: 82
+  cwe: [CWE-532, CWE-321]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: regex
+    pattern: '(?i)\b(?:secret[ _]?key|enc(?:ryption)?_?key|dec(?:ryption)?_?key|aes_?key|des_?key|hmac_?key|master_?key|signing_?key|cipher_?key|crypto_?key|auth_?key|app_?key|shared_?key|key)\b["'']?(?:\s*[:=]\s*|\s*->\s*|\s+is\s+(?!not\b|null\b|none\b|empty\b|missing\b|invalid\b|required\b|set\b|unset\b))["'']?(?!KEYCODE_)((?<=[''"])[^"''\r\n]{3,}(?=[''"])|[^\s"'',&}\]()]{3,})'
+    capture_group: 1
+    keywords: [secret_key, secretkey, secret key, enc_key, encryption_key, decryption_key, aes_key, des_key, hmac_key, master_key, signing_key, cipher_key, crypto_key, auth_key, app_key, shared_key, 'key:', 'key=', 'key :', 'key =', 'key->', '"key', "'key"]
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 2}
+  description: A secret key, encryption key, or generic key value was logged in cleartext to logcat.
+  impact: Exposes key material used for encryption, signing, authentication, or API access.
+  remediation: Remove key material from diagnostic logs and manage cryptographic keys via Android Keystore.
+  attack_scenario: Crypto or config helper logs SECRET_KEY or KEY in plaintext during initialization.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [crypto, secret-key, key]
+
+- id: LH-CRYPTO-020
+  title: Secret key, IV, or encryption key exposed in JSON payload
+  category: crypto
+  severity: high
+  confidence: 88
+  cwe: [CWE-532, CWE-321]
+  masvs: [MASVS-CRYPTO-1, MASVS-STORAGE-2]
+  mastg_ref: [MASTG-TEST-0006]
+  match:
+    type: json_path
+    json_keys: [secret_key, secretkey, secret_iv, secretiv, aes_key, aeskey, aes_iv, aesiv, enc_key, enckey, encryption_key, decryption_key, master_key, hmac_key, signing_key, private_key, cipher_key, crypto_key, api_key, apikey, key, iv, salt]
+    keywords: [secret_key, secretkey, secret_iv, secretiv, aes_key, aes_iv, enc_key, encryption_key, decryption_key, master_key, hmac_key, signing_key, private_key, cipher_key, crypto_key, api_key, apikey, '"key', '"iv', '"salt']
+  where:
+    min_length: 3
+  validators: [not_placeholder, not_masked]
+  context_lines: 3
+  mask: {keep_prefix: 2, keep_suffix: 2}
+  description: A JSON payload logged to logcat contains a populated secret key, IV, or cryptographic key field.
+  impact: Exposes sensitive key or IV parameters serialized in API or debug JSON payloads.
+  remediation: Redact secret_key, secret_iv, key, and iv fields in JSON loggers before emitting logs.
+  attack_scenario: Diagnostic JSON logging dumps configuration or crypto parameters containing SECRET_KEY and secret_iv.
+  references:
+    - https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0006/
+  tags: [crypto, json, secret-key, iv]

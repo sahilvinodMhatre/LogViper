@@ -9,8 +9,9 @@
 ## Key Capabilities
 
 - **Interactive Live Android Workflow (`logviper` / `logviper live`)**:
-  - **Session Persistence**: Prompts to start a new assessment session or resume a previously saved session (`.logviper_sessions/`), storing each session's reports in its own isolated folder (`./report/<session_name>/`) so sessions never overwrite each other.
-  - **Auto Device & Installed-App Lookup**: Detects connected `adb` devices, lists user-installed apps (`pm list packages -3`, with keyword filtering or `all` to include system apps), and lets you choose the target app interactively.
+  - **Fixed OS Storage Paths & First-Run Setup**: Stores reports, saved sessions, and raw captured logs in OS-specific directories (Windows: `%LOCALAPPDATA%\LogViper`, macOS: `~/Library/Application Support/LogViper`, Linux: `~/.local/share/logviper`), and prompts on first interactive run if you want to customize those paths.
+  - **Session Persistence**: Prompts to start a new assessment session or resume a previously saved session, storing each session's reports in its own isolated subfolder (`<reports_dir>/<session_name>/`) so sessions never overwrite each other.
+  - **Auto Device & Exact Launcher App Lookup**: Detects connected `adb` devices, resolves exact launcher menu app names from the device/APK, lists user-installed apps (`pm list packages -3`, with keyword filtering or `all` to include system apps), and lets you choose the target app interactively.
   - **App Running Check & Auto-Spawn**: Checks if the target package is active on the device and prompts to launch it automatically if not running.
   - **Real-Time Target Crash Auto-Save**: Monitors the live stream (ignoring older historical ring-buffer crashes) and automatically checkpoints updated session state + reports if the target app crashes (`FATAL EXCEPTION`, native signal, ANR), while continuing to listen.
 - **Multi-Source Ingestion**: Live `adb logcat` (with dynamic `pidof` + `Start proc` tracking across app restarts), `.log`/`.txt`/`.gz` files, directories (batch mode with multiprocessing `--workers`), `stdin` pipes (`-`), native tombstones, ANR traces, and `adb bugreport` `.zip` archives.
@@ -82,19 +83,11 @@ logviper --version
 ```
 
 ### Updating LogViper
-If you installed directly from GitHub via `pip install "git+..."`, use `--force-reinstall` so `pip` pulls the latest commit even when the package version number has not changed:
+Run the built-in self-update command (works for both `pip`-installed executables like Windows `logviper.exe` / Linux & macOS `logviper` and editable `git` checkouts):
 ```powershell
-pip install --force-reinstall --no-cache-dir "git+https://github.com/sahilvinodMhatre/LogViper.git"
-# Or with optional extras:
-pip install --force-reinstall --no-cache-dir "logviper[all] @ git+https://github.com/sahilvinodMhatre/LogViper.git"
-```
-
-If you installed from a cloned repository (`pip install -e .`), pull the latest changes inside the repo folder:
-```powershell
-cd LogViper
-git pull
-# Re-run only if dependencies in pyproject.toml changed:
-pip install -e .
+logviper update
+# Check if an update is available without installing:
+logviper update --check
 ```
 
 ### Run Live Analysis Against a Running (or Stopped) App (Recommended)
@@ -205,14 +198,17 @@ logviper analyze sample_vuln.log --package com.acme.fintech --out ./demo_report 
 
 ## Output Reports & Evidence Layout
 
-- **Isolated Session Folders**: Each named/auto-generated session saves its state in `.logviper_sessions/<session_id>.json`, stores the real raw captured logs in `.logviper_sessions/<session_id>.log`, and exports its reports to `./report/<session_id>/` by default (`report.html`, `report.json`, `report.md`, etc.).
+- **Isolated Session Folders**: Each named/auto-generated session saves its state in `<sessions_dir>/<session_id>.json`, stores the real raw captured logs in `<sessions_dir>/<session_id>.log`, and exports its reports to `<reports_dir>/<session_id>/` by default (`report.html`, `report.json`, `report.md`, etc.).
+  - **Windows**: `%LOCALAPPDATA%\LogViper\reports` and `%LOCALAPPDATA%\LogViper\sessions`
+  - **macOS**: `~/Library/Application Support/LogViper/reports` and `~/Library/Application Support/LogViper/sessions`
+  - **Linux**: `~/.local/share/logviper/reports` and `~/.local/share/logviper/sessions`
 - **No Duplicate Rows**: Repeated hits of the same secret/value increment `occurrences` and append chronological `timestamps` instead of duplicating entries. Different values matched by the same rule (e.g., `LH-AUTH-001` hitting both `pass123` and `AdminSecret9`) are sublisted under `instances` inside the main finding across JSON, Markdown, and the HTML dashboard.
 
 ---
 
 ## Configuration (`logviper.yaml`)
 
-LogViper checks `--config <path>`, `./logviper.yaml`, and `~/.config/logviper/logviper.yaml`:
+LogViper checks `--config <path>`, `./logviper.yaml`, and the OS user config (`%APPDATA%\LogViper\logviper.yaml` on Windows, `~/Library/Application Support/LogViper/logviper.yaml` on macOS, `~/.config/logviper/logviper.yaml` on Linux):
 
 ```yaml
 max_line_bytes: 65536

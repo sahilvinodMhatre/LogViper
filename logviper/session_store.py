@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from logviper.config import LogViperConfig
+from logviper.config import LogViperConfig, default_reports_dir, default_sessions_dir
 from logviper.correlate.session import reconstruct_sessions
 from logviper.correlate.timeline import DebugBurstAnomaly, TagNoiseStat, TimelineEvent
 from logviper.models import Finding, LogEntry, Severity
@@ -51,7 +51,7 @@ class SavedSession(BaseModel):
     name: str
     target_package: str | None = None
     serial: str | None = None
-    output_dir: str = "./report"
+    output_dir: str = Field(default_factory=lambda: str(default_reports_dir()))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     total_entries_scanned: int = 0
@@ -164,8 +164,14 @@ def _is_dedicated_session_report_dir(
         return False
     if not resolved.is_dir():
         return False
-    # Never delete CWD, home, or generic top-level ./report directory
-    if resolved in {Path.cwd().resolve(), Path.home().resolve(), Path("report").resolve()}:
+    # Never delete CWD, home, or generic top-level report/session root directories
+    if resolved in {
+        Path.cwd().resolve(),
+        Path.home().resolve(),
+        Path("report").resolve(),
+        default_reports_dir().resolve(),
+        default_sessions_dir().resolve(),
+    }:
         return False
     if any(
         s.session_id != session_id and Path(s.output_dir).resolve() == resolved

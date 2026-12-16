@@ -18,7 +18,15 @@ from rich.text import Text
 from rich.theme import Theme
 
 from logviper import __version__
-from logviper.config import LogViperConfig, load_config
+from logviper.config import (
+    LogViperConfig,
+    default_reports_dir,
+    default_sessions_dir,
+    default_user_config_path,
+    has_user_paths_config,
+    load_config,
+    save_user_paths_config,
+)
 from logviper.engine.rule_loader import (
     generate_rule_skeleton,
     lint_rules,
@@ -69,6 +77,7 @@ from logviper.sources.file_source import (
     FileLogSource,
     StdinLogSource,
 )
+from logviper.updater import cleanup_stale_windows_exe_backup, perform_update
 
 VIPER_THEME = Theme(
     {
@@ -355,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     live_p.add_argument(
         "--sessions-dir",
         default=None,
-        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+        help="Directory for persisted assessment sessions and captured logs (defaults to OS data dir).",
     )
     live_p.add_argument(
         "--spawn",
@@ -459,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     sess_p.add_argument(
         "--sessions-dir",
         default=None,
-        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+        help="Directory for persisted assessment sessions (defaults to OS data dir).",
     )
     sess_sub = sess_p.add_subparsers(dest="sessions_action", metavar="ACTION")
 
@@ -471,7 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
     sess_list_p.add_argument(
         "--sessions-dir",
         default=None,
-        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+        help="Directory for persisted assessment sessions (defaults to OS data dir).",
     )
 
     sess_del_p = sess_sub.add_parser(
@@ -499,7 +508,40 @@ def build_parser() -> argparse.ArgumentParser:
     sess_del_p.add_argument(
         "--sessions-dir",
         default=None,
-        help="Directory for persisted assessment sessions (default: .logviper_sessions).",
+        help="Directory for persisted assessment sessions (defaults to OS data dir).",
+    )
+
+    # update
+    update_p = subparsers.add_parser(
+        "update",
+        parents=[shared_parent],
+        help="Update LogViper to the latest version from GitHub or local git checkout.",
+    )
+    update_p.add_argument(
+        "--check",
+        action="store_true",
+        help="Check if a newer commit is available without installing.",
+    )
+    update_p.add_argument(
+        "--repo",
+        dest="repo_url",
+        default=None,
+        help="Custom Git repository URL to update from.",
+    )
+    update_p.add_argument(
+        "--extras",
+        default=None,
+        help="Optional extras to install (e.g., all, fast, crypto).",
+    )
+    update_p.add_argument(
+        "--reinstall",
+        action="store_true",
+        help="Force reinstall even if the commit hash matches.",
+    )
+    update_p.add_argument(
+        "--force",
+        action="store_true",
+        help="Proceed even if a local git checkout has uncommitted changes.",
     )
 
     return root
@@ -1786,8 +1828,119 @@ def _handle_sessions(args: argparse.Namespace, cfg: LogViperConfig, out_console:
     return 0
 
 
+def _handle_update(args: argparse.Namespace, out_console: Console) -> int:
+    try:
+        res = perform_update(
+            check_only=bool(getattr(args, "check", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            repo_url=getattr(args, "repo_url", None),
+            extras=getattr(args, "extras", None),
+            reinstall=bool(getattr(args, "reinstall", False)),
+            force=bool(getattr(args, "force", False)),
+        )
+    except RuntimeError as exc:
+        out_console.print(f"[critical]Update failed:[/critical] {exc}")
+        return 2
+
+    tbl = Table(
+        title="LogViper Update",
+        border_style="bright_cyan",
+        header_style="bold bright_cyan",
+    )
+    tbl.add_column("Field", style="bold white")
+    tbl.add_column("Value", style="bright_green")
+    tbl.add_row("Install Mode", res.install_info.mode)
+    tbl.add_row("Version", res.install_info.version)
+    if res.old_commit:
+        tbl.add_row("Current Commit", res.old_commit)
+    if res.remote_commit:
+        tbl.add_row("Remote Commit", res.remote_commit)
+    if res.new_commit and res.new_commit != res.old_commit:
+        tbl.add_row("Updated Commit", res.new_commit)
+    tbl.add_row("Source", res.install_info.repo_url)
+    if res.commands_run:
+        tbl.add_row("Commands", "\n".join(" ".join(c) for c in res.commands_run))
+    tbl.add_row("Status", res.message or ("Updated" if res.updated else "Up to date"))
+    out_console.print(tbl)
+    return 0
+
+
+def _maybe_prompt_first_run_paths(
+    args: argparse.Namespace,
+    cfg: LogViperConfig,
+    out_console: Console,
+) -> LogViperConfig:
+    """On first interactive run, show OS default paths and let the user customize them."""
+    if not _is_interactive_tty(out_console):
+        return cfg
+    if getattr(args, "dry_run", False) or getattr(args, "config_path", None) is not None:
+        return cfg
+    if has_user_paths_config():
+        return cfg
+
+    cmd = getattr(args, "command", None)
+    if cmd not in (None, "live", "analyze", "bugreport"):
+        return cfg
+    explicit_out = getattr(args, "output_dir", None)
+    explicit_sessions = getattr(args, "sessions_dir", None)
+    if cmd == "live" and explicit_out is not None and explicit_sessions is not None:
+        return cfg
+    if cmd in ("analyze", "bugreport") and explicit_out is not None:
+        return cfg
+
+    default_rep = str(default_reports_dir())
+    default_sess = str(default_sessions_dir())
+    user_cfg = default_user_config_path()
+
+    out_console.print(
+        Panel(
+            f"[bold]First-run storage setup[/bold]\n"
+            f"Reports directory:       [bright_cyan]{default_rep}[/bright_cyan]\n"
+            f"Logs & sessions dir:     [bright_cyan]{default_sess}[/bright_cyan]\n"
+            f"Saved preferences file:  [dim]{user_cfg}[/dim]",
+            title="Storage Paths",
+            border_style="bright_cyan",
+        )
+    )
+
+    try:
+        ans = out_console.input(
+            "[bold bright_cyan]Change default directory for reports and logs/sessions? [y/N]: [/bold bright_cyan]"
+        ).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return cfg
+
+    chosen_out = default_rep
+    chosen_sess = default_sess
+    if ans in {"y", "yes"}:
+        try:
+            rep_in = out_console.input(
+                f"[bold bright_cyan]Reports directory [{default_rep}]: [/bold bright_cyan]"
+            ).strip()
+            sess_in = out_console.input(
+                f"[bold bright_cyan]Logs & sessions directory [{default_sess}]: [/bold bright_cyan]"
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            return cfg
+        if rep_in:
+            chosen_out = str(Path(rep_in).expanduser().resolve())
+        if sess_in:
+            chosen_sess = str(Path(sess_in).expanduser().resolve())
+
+    saved_path = save_user_paths_config(chosen_out, chosen_sess)
+    out_console.print(f"[accent]Storage paths saved to[/accent] {saved_path}")
+
+    updates: dict[str, object] = {}
+    if explicit_out is None:
+        updates["output_dir"] = chosen_out
+    if explicit_sessions is None:
+        updates["sessions_dir"] = chosen_sess
+    return cfg.model_copy(update=updates) if updates else cfg
+
+
 def main(argv: Sequence[str] | None = None, out_console: Console | None = None) -> int:
     """CLI main entry point."""
+    cleanup_stale_windows_exe_backup()
     active_console = out_console or console
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -1797,6 +1950,8 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
 
     if not args.command:
         if _is_interactive_tty(out_console):
+            cfg = load_config(args.config_path)
+            cfg = _maybe_prompt_first_run_paths(args, cfg, active_console)
             try:
                 ans = active_console.input(
                     "[bold bright_cyan]Start live device capture and choose an installed app? [Y/n]: [/bold bright_cyan]"
@@ -1804,7 +1959,6 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
             except (EOFError, KeyboardInterrupt):
                 return 0
             if ans in {"", "y", "yes"}:
-                cfg = load_config(args.config_path)
                 live_args = argparse.Namespace(
                     command="live",
                     serial=None,
@@ -1899,6 +2053,9 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
             f"attack_vector={cfg.attack_vector}[/dim white]"
         )
 
+    if args.command in ("analyze", "bugreport", "live"):
+        cfg = _maybe_prompt_first_run_paths(args, cfg, active_console)
+
     try:
         if args.command == "analyze":
             return _handle_analyze(args, cfg, active_console)
@@ -1914,6 +2071,8 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
             return _handle_redact(args, cfg, active_console)
         if args.command == "sessions":
             return _handle_sessions(args, cfg, active_console)
+        if args.command == "update":
+            return _handle_update(args, active_console)
     except (FileNotFoundError, NotADirectoryError, AdbError) as exc:
         active_console.print(f"[critical]Input error:[/critical] {exc}")
         return 2
