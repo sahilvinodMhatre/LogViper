@@ -81,6 +81,22 @@ Verify installation:
 logviper --version
 ```
 
+### Updating LogViper
+If you installed directly from GitHub via `pip install "git+..."`, use `--force-reinstall` so `pip` pulls the latest commit even when the package version number has not changed:
+```powershell
+pip install --force-reinstall --no-cache-dir "git+https://github.com/sahilvinodMhatre/LogViper.git"
+# Or with optional extras:
+pip install --force-reinstall --no-cache-dir "logviper[all] @ git+https://github.com/sahilvinodMhatre/LogViper.git"
+```
+
+If you installed from a cloned repository (`pip install -e .`), pull the latest changes inside the repo folder:
+```powershell
+cd LogViper
+git pull
+# Re-run only if dependencies in pyproject.toml changed:
+pip install -e .
+```
+
 ### Run Live Analysis Against a Running (or Stopped) App (Recommended)
 Simply run:
 ```powershell

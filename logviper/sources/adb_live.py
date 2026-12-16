@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Sequence
 
 from logviper.enrich.pid_map import PidPackageMapper, canonical_package_name, package_matches
 from logviper.models import LogEntry, LogFormat
@@ -126,6 +126,119 @@ def list_installed_packages(
         if pkg:
             packages.add(pkg)
     return sorted(packages)
+
+
+_LEADING_PKG_TLDS = frozenset(
+    {
+        "com",
+        "org",
+        "net",
+        "io",
+        "co",
+        "in",
+        "uk",
+        "us",
+        "de",
+        "fr",
+        "jp",
+        "cn",
+        "br",
+        "ru",
+        "eu",
+        "au",
+        "ca",
+        "app",
+        "dev",
+        "me",
+        "tv",
+        "xyz",
+        "ai",
+        "gov",
+        "edu",
+        "mil",
+        "biz",
+        "info",
+    }
+)
+_TRAILING_PKG_NOISE = frozenset({"app", "android", "mobile"})
+_DUMPSYS_PKG_RE = re.compile(r"^\s*Package\s+\[([^\]]+)\]")
+_DUMPSYS_LABEL_RE = re.compile(
+    r"\bnonLocalizedLabel=(.+?)(?:\s+(?:icon|flags|privateFlags|pkgFlags|hwFlags|theme|targetSdk)=|\s*$)"
+)
+
+
+def app_name_from_package(package: str) -> str:
+    """Derive a readable display name from an Android package identifier."""
+    cleaned = canonical_package_name(package).strip()
+    if not cleaned:
+        return package
+    parts = [p for p in cleaned.split(".") if p]
+    while len(parts) > 1 and parts[0].lower() in _LEADING_PKG_TLDS:
+        parts.pop(0)
+    while len(parts) > 1 and parts[-1].lower() in _TRAILING_PKG_NOISE:
+        parts.pop()
+    if len(parts) > 2:
+        parts = [parts[0], *[p for p in parts[1:-1] if p.lower() != "apps"], parts[-1]]
+
+    words: list[str] = []
+    for part in parts:
+        spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", part.replace("_", " ").replace("-", " "))
+        for token in spaced.split():
+            words.append(token if token.isupper() else token.capitalize())
+    return " ".join(words) or cleaned
+
+
+def resolve_package_names(
+    adb_bin: str,
+    packages: Sequence[str],
+    serial: str | None = None,
+    timeout: float = 5.0,
+) -> dict[str, str]:
+    """Resolve human-readable app names for `packages` via `dumpsys package` with package fallback."""
+    names = {pkg: app_name_from_package(pkg) for pkg in packages}
+    if not packages:
+        return names
+
+    target_set = set(packages)
+    cmd = [adb_bin]
+    if serial:
+        cmd.extend(["-s", serial])
+    cmd.extend(["shell", "dumpsys", "package", "packages"])
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return names
+
+    if proc.returncode != 0 or not proc.stdout:
+        return names
+
+    current_pkg: str | None = None
+    for line in proc.stdout.splitlines():
+        pkg_match = _DUMPSYS_PKG_RE.match(line)
+        if pkg_match:
+            candidate = pkg_match.group(1).strip()
+            current_pkg = candidate if candidate in target_set else None
+            continue
+        if current_pkg is None or "nonLocalizedLabel=" not in line:
+            continue
+        label_match = _DUMPSYS_LABEL_RE.search(line)
+        if not label_match:
+            continue
+        label = label_match.group(1).strip()
+        if label and label.lower() not in {"null", "(null)", "none"}:
+            names[current_pkg] = label
+            current_pkg = None
+
+    return names
 
 
 def resolve_package_pids(

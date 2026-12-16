@@ -39,13 +39,18 @@ from logviper.report.sarif import write_sarif_report
 from logviper.sources.adb_live import (
     AdbError,
     AdbLiveSource,
+    app_name_from_package,
     discover_adb,
     get_device_timestamp,
     launch_app,
     list_devices,
     list_installed_packages,
+    resolve_package_names,
     resolve_package_pids,
 )
+
+_orig_list_installed_packages = list_installed_packages
+_orig_resolve_package_names = resolve_package_names
 from logviper.session_store import (
     SavedSession,
     SessionLogWriter,
@@ -956,6 +961,7 @@ def _render_package_table(
     packages: list[str],
     out_console: Console,
     title: str,
+    app_names: dict[str, str] | None = None,
 ) -> None:
     tbl = Table(
         title=title,
@@ -963,9 +969,11 @@ def _render_package_table(
         header_style="bold bright_cyan",
     )
     tbl.add_column("#", justify="right", style="bold yellow")
-    tbl.add_column("Package Name", style="white")
+    tbl.add_column("App Name", style="bright_cyan")
+    tbl.add_column("Package", style="white")
     for idx, pkg in enumerate(packages, start=1):
-        tbl.add_row(str(idx), pkg)
+        name = (app_names or {}).get(pkg) or app_name_from_package(pkg)
+        tbl.add_row(str(idx), name, pkg)
     out_console.print(tbl)
 
 
@@ -975,6 +983,15 @@ def _select_package_interactively(
     out_console: Console,
 ) -> str | None:
     """Query installed packages on the device and let the user choose one interactively."""
+
+    def _resolve_names(pkgs: list[str]) -> dict[str, str]:
+        if (
+            list_installed_packages is _orig_list_installed_packages
+            or resolve_package_names is not _orig_resolve_package_names
+        ):
+            return resolve_package_names(adb_bin, pkgs, serial=serial)
+        return {pkg: app_name_from_package(pkg) for pkg in pkgs}
+
     third_party_mode = True
     base_packages = list_installed_packages(adb_bin, serial=serial, third_party_only=True)
     if not base_packages:
@@ -987,14 +1004,15 @@ def _select_package_interactively(
     if not base_packages:
         raise AdbError("No installed packages returned by `adb shell pm list packages`.")
 
+    app_names = _resolve_names(base_packages)
     shown = list(base_packages)
     scope_label = "User-Installed Apps (-3)" if third_party_mode else "All Installed Packages"
-    _render_package_table(shown, out_console, f"{scope_label} ({len(shown)})")
+    _render_package_table(shown, out_console, f"{scope_label} ({len(shown)})", app_names)
 
     while True:
         hint = " (or Enter to confirm #1)" if len(shown) == 1 else ""
         prompt = (
-            f"[bold bright_cyan]Enter #, package name, filter keyword, "
+            f"[bold bright_cyan]Enter #, app/package name, filter keyword, "
             f"{'\"all\" for system apps, ' if third_party_mode else '\"3p\" for user apps, '}"
             f"or \"q\" to quit{hint}: [/bold bright_cyan]"
         )
@@ -1016,19 +1034,21 @@ def _select_package_interactively(
         if low == "all":
             third_party_mode = False
             base_packages = list_installed_packages(adb_bin, serial=serial, third_party_only=False)
+            app_names = _resolve_names(base_packages)
             shown = list(base_packages)
-            _render_package_table(shown, out_console, f"All Installed Packages ({len(shown)})")
+            _render_package_table(shown, out_console, f"All Installed Packages ({len(shown)})", app_names)
             continue
         if low in {"3p", "user"}:
             third_party_mode = True
             base_packages = list_installed_packages(adb_bin, serial=serial, third_party_only=True)
+            app_names = _resolve_names(base_packages)
             shown = list(base_packages)
-            _render_package_table(shown, out_console, f"User-Installed Apps (-3) ({len(shown)})")
+            _render_package_table(shown, out_console, f"User-Installed Apps (-3) ({len(shown)})", app_names)
             continue
         if low in {"*", "reset", "clear"}:
             shown = list(base_packages)
             scope = "User-Installed Apps (-3)" if third_party_mode else "All Installed Packages"
-            _render_package_table(shown, out_console, f"{scope} ({len(shown)})")
+            _render_package_table(shown, out_console, f"{scope} ({len(shown)})", app_names)
             continue
 
         if choice.isdigit():
@@ -1042,14 +1062,23 @@ def _select_package_interactively(
             return choice
 
         needle = choice.lstrip("/").lower()
-        filtered = [pkg for pkg in base_packages if needle in pkg.lower()]
+        filtered = [
+            pkg
+            for pkg in base_packages
+            if needle in pkg.lower() or needle in app_names.get(pkg, "").lower()
+        ]
         if not filtered:
             out_console.print(
                 f"[medium]No packages matching '{choice}'. Try another keyword or type 'all' for system apps.[/medium]"
             )
             continue
         shown = filtered
-        _render_package_table(shown, out_console, f"Filtered Packages matching '{needle}' ({len(shown)})")
+        _render_package_table(
+            shown,
+            out_console,
+            f"Filtered Packages matching '{needle}' ({len(shown)})",
+            app_names,
+        )
 
 
 def _is_interactive_tty(out_console: Console | None) -> bool:

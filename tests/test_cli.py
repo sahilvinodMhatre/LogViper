@@ -291,3 +291,36 @@ def test_cli_live_keyboard_interrupt_still_finalizes_reports(tmp_path: Path, mon
     assert (out_dir / "report.json").is_file()
     assert (out_dir / "report.html").is_file()
     assert "BeforeInterruptPass1" in buf.getvalue()
+
+
+def test_package_table_shows_app_name_before_package_and_filters_by_name(monkeypatch) -> None:
+    from logviper.cli import _select_package_interactively
+
+    monkeypatch.setattr(
+        "logviper.cli.list_installed_packages",
+        lambda adb_bin, serial=None, third_party_only=True: [
+            "com.alpha.shop",
+            "com.xyz.p1234",
+        ],
+    )
+    monkeypatch.setattr(
+        "logviper.cli.resolve_package_names",
+        lambda adb_bin, pkgs, serial=None: {
+            "com.alpha.shop": "Alpha Shop",
+            "com.xyz.p1234": "Acme Pay",
+        },
+    )
+
+    # Filter by app name 'Acme Pay' (which does not appear in package id) then select #1
+    answers = iter(["Acme", "1"])
+    con, buf = _capture_console()
+    monkeypatch.setattr(con, "input", lambda prompt="": next(answers))
+
+    selected = _select_package_interactively("adb", "emu-1", con)
+    assert selected == "com.xyz.p1234"
+    out_text = buf.getvalue()
+    assert "App Name" in out_text
+    assert "Package" in out_text
+    assert out_text.index("App Name") < out_text.index("Package")
+    assert "Acme Pay" in out_text
+    assert out_text.index("Acme Pay") < out_text.index("com.xyz.p1234")

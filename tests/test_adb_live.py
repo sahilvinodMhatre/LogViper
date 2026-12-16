@@ -182,3 +182,43 @@ def test_adb_live_source_tail_flag_and_reconnect_on_eof(monkeypatch: pytest.Monk
     assert spawn_calls["n"] == 2
     assert len(entries) == 2
     assert "AfterReconnect99" in entries[1].message
+
+
+def test_app_name_from_package_and_resolve_package_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert adb_live.app_name_from_package("com.beta.bank") == "Beta Bank"
+    assert adb_live.app_name_from_package("com.phonepe.app") == "Phonepe"
+    assert adb_live.app_name_from_package("com.myWallet.mobile") == "My Wallet"
+
+    dumpsys_out = (
+        "Packages:\n"
+        "  Package [com.beta.bank] (abc123):\n"
+        "    userId=10101\n"
+        "    applicationInfo=ApplicationInfo{123 com.beta.bank}\n"
+        "    labelRes=0x7f120001 nonLocalizedLabel=Beta Mobile Banking icon=0x7f080001\n"
+        "  Package [com.alpha.shop] (def456):\n"
+        "    labelRes=0x7f120002 nonLocalizedLabel=null icon=0x7f080002\n"
+    )
+
+    monkeypatch.setattr(
+        adb_live.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(returncode=0, stdout=dumpsys_out, stderr=""),
+    )
+    resolved = adb_live.resolve_package_names(
+        "adb",
+        ["com.beta.bank", "com.alpha.shop"],
+        serial="emu-1",
+    )
+    assert resolved == {
+        "com.beta.bank": "Beta Mobile Banking",
+        "com.alpha.shop": "Alpha Shop",
+    }
+
+    # Failure in dumpsys falls back cleanly to package-derived names
+    monkeypatch.setattr(
+        adb_live.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="err"),
+    )
+    fallback = adb_live.resolve_package_names("adb", ["com.beta.bank"], serial="emu-1")
+    assert fallback == {"com.beta.bank": "Beta Bank"}
