@@ -222,3 +222,44 @@ def test_app_name_from_package_and_resolve_package_names(monkeypatch: pytest.Mon
     )
     fallback = adb_live.resolve_package_names("adb", ["com.beta.bank"], serial="emu-1")
     assert fallback == {"com.beta.bank": "Beta Bank"}
+
+
+def test_adb_live_source_sets_stop_reason_for_duration_and_max_reconnects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(adb_live, "discover_adb", lambda p=None: "adb")
+    monkeypatch.setattr(adb_live, "resolve_package_pids", lambda adb_bin, pkg, serial=None: set())
+    monkeypatch.setattr(adb_live.time, "sleep", lambda _s: None)
+
+    class _FakeEmptyFailPopen:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.stderr = io.BytesIO(b"adb: device offline\n")
+
+        def poll(self) -> int:
+            return 1
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 1
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(adb_live.subprocess, "Popen", _FakeEmptyFailPopen)
+
+    src_dur = adb_live.AdbLiveSource(package="com.demo.app", serial="emu-1", duration=0.0)
+    assert list(src_dur.read_entries()) == []
+    assert src_dur.stop_reason == "duration_reached"
+
+    src_rec = adb_live.AdbLiveSource(
+        package="com.demo.app",
+        serial="emu-1",
+        duration=None,
+        max_reconnects=2,
+    )
+    assert list(src_rec.read_entries()) == []
+    assert src_rec.stop_reason == "max_reconnects"
+

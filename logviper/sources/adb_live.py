@@ -682,9 +682,12 @@ class AdbLiveSource:
         self._stop_event = threading.Event()
         self._proc: subprocess.Popen[bytes] | None = None
         self.resolved_pids: set[int] = set()
+        self.stop_reason: str | None = None
 
     def stop(self) -> None:
         """Signal the live logcat stream to stop cleanly and terminate child adb process."""
+        if self.stop_reason is None:
+            self.stop_reason = "manual_stop"
         self._stop_event.set()
         proc = self._proc
         if proc is not None and proc.poll() is None:
@@ -707,6 +710,7 @@ class AdbLiveSource:
 
     def read_entries(self, mapper: PidPackageMapper | None = None) -> Iterator[LogEntry]:
         """Launch `adb logcat` and yield parsed, PID-enriched LogEntry records."""
+        self.stop_reason = None
         adb_bin = discover_adb(self.adb_path)
         pid_mapper = mapper or PidPackageMapper(target_package=self.package)
 
@@ -809,6 +813,7 @@ class AdbLiveSource:
             try:
                 while not self._stop_event.is_set():
                     if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
+                        self.stop_reason = "duration_reached"
                         self.stop()
                         break
 
@@ -816,6 +821,7 @@ class AdbLiveSource:
                     stream_ended = False
                     while not self._stop_event.is_set():
                         if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
+                            self.stop_reason = "duration_reached"
                             self.stop()
                             stream_ended = True
                             break
@@ -850,14 +856,17 @@ class AdbLiveSource:
                     stderr_text = "".join(err_chunks).strip()
 
                     if not self.reconnect_on_eof:
+                        self.stop_reason = "eof"
                         break
                     # Clean exit with no stderr (e.g., finite mock streams in tests) terminates normally
                     if (rc is None or rc == 0) and not stderr_text:
+                        self.stop_reason = "eof"
                         break
 
                     if lines_this_conn == 0:
                         consecutive_failures += 1
                         if consecutive_failures > self.max_reconnects:
+                            self.stop_reason = "max_reconnects"
                             break
                     else:
                         consecutive_failures = 0
@@ -873,6 +882,7 @@ class AdbLiveSource:
                     if self._stop_event.is_set():
                         break
                     if self.duration is not None and (time.monotonic() - start_mono) >= self.duration:
+                        self.stop_reason = "duration_reached"
                         self.stop()
                         break
 

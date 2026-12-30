@@ -324,3 +324,71 @@ def test_package_table_shows_app_name_before_package_and_filters_by_name(monkeyp
     assert out_text.index("App Name") < out_text.index("Package")
     assert "Acme Pay" in out_text
     assert out_text.index("Acme Pay") < out_text.index("com.xyz.p1234")
+
+
+def test_cli_live_defaults_to_unlimited_duration_and_normalizes_zero(tmp_path: Path, monkeypatch) -> None:
+    parser = build_parser()
+    assert parser.parse_args(["live"]).duration is None
+    assert parser.parse_args(["live", "--duration", "0"]).duration == 0
+    assert parser.parse_args(["live", "--duration", "120"]).duration == 120
+
+    seen_durations: list[object] = []
+
+    class _FakeSource:
+        stop_reason = "eof"
+
+        def __init__(self, **kwargs) -> None:
+            seen_durations.append(kwargs.get("duration"))
+
+        def stop(self) -> None:
+            pass
+
+        def read_entries(self, mapper=None):
+            return iter(())
+
+    monkeypatch.setattr("logviper.cli.AdbLiveSource", _FakeSource)
+
+    con_default, buf_default = _capture_console()
+    rc_default = main(
+        [
+            "live",
+            "-s",
+            "emu-1",
+            "--package",
+            "com.example.app",
+            "--out",
+            str(tmp_path / "r1"),
+            "--formats",
+            "console",
+            "--no-session",
+            "--no-banner",
+        ],
+        out_console=con_default,
+    )
+    assert rc_default == 0
+    assert "duration=unlimited" in buf_default.getvalue()
+    assert "EOF" in buf_default.getvalue()
+
+    con_zero, buf_zero = _capture_console()
+    rc_zero = main(
+        [
+            "live",
+            "-s",
+            "emu-1",
+            "--package",
+            "com.example.app",
+            "--duration",
+            "0",
+            "--out",
+            str(tmp_path / "r2"),
+            "--formats",
+            "console",
+            "--no-session",
+            "--no-banner",
+        ],
+        out_console=con_zero,
+    )
+    assert rc_zero == 0
+    assert "duration=unlimited" in buf_zero.getvalue()
+    assert seen_durations == [None, None]
+

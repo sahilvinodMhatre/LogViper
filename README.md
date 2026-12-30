@@ -127,6 +127,7 @@ Important `live` flags:
 - `-s, --serial <serial>`: Target `adb` device serial.
 - `--buffers <list>`: Buffers to stream (default: `main,system,crash,events`; pass `all` to include `kernel` and `radio`).
 - `--tail <N>`: Number of recent buffered lines to read before streaming live (default: `1` for instant startup; pass `0` to dump the full ring buffer).
+- `--duration <seconds>`: Optional capture duration in seconds (default: unlimited — stop manually with `Ctrl+C`; `0` = unlimited).
 - `--strict-package`: Only stream entries mapped to the target package.
 - `--all-processes`: Include OS daemon and unrelated app findings when `--package` is set.
 - `--session <name>` / `--no-session` / `--sessions-dir <dir>` / `--fresh`: Control persistent session saving and per-session folder isolation (default sessions store: `.logviper_sessions`).

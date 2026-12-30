@@ -332,8 +332,8 @@ def build_parser() -> argparse.ArgumentParser:
     live_p.add_argument(
         "--duration",
         type=int,
-        default=600,
-        help="Capture duration in seconds (default: 600).",
+        default=None,
+        help="Optional capture duration in seconds (default: unlimited; stop with Ctrl+C; 0 = unlimited).",
     )
     live_p.add_argument("--adb-path", default=None, help="Explicit path to adb executable.")
     live_p.add_argument(
@@ -1315,13 +1315,15 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
     session_name: str | None = None
     use_session = not no_session
 
+    duration_val = None if args.duration is None or args.duration <= 0 else args.duration
+
     if args.dry_run:
         adb_bin = discover_adb(cfg.adb_path)
         preview_source = AdbLiveSource(
             package=package,
             serial=serial,
             buffers=args.buffers,
-            duration=args.duration,
+            duration=duration_val,
             adb_path=cfg.adb_path,
             default_year=cfg.default_year,
             max_line_bytes=cfg.max_line_bytes,
@@ -1448,7 +1450,7 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
         package=package,
         serial=serial,
         buffers=args.buffers,
-        duration=args.duration,
+        duration=duration_val,
         adb_path=cfg.adb_path,
         default_year=cfg.default_year,
         max_line_bytes=cfg.max_line_bytes,
@@ -1550,10 +1552,11 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
                 f"[medium]Warning: crash checkpoint save failed ({exc}); continuing live capture...[/medium]"
             )
 
+    duration_label = f"{duration_val}s" if duration_val is not None else "unlimited"
     out_console.print(
         Panel(
             f"Streaming live logcat for [brand]{package}[/brand] "
-            f"(serial={serial or 'default'}, buffers={args.buffers}, duration={args.duration}s"
+            f"(serial={serial or 'default'}, buffers={args.buffers}, duration={duration_label}"
             f"{f', session={session_name}' if use_session and session_name else ''}). "
             "Press [bold]Ctrl+C[/bold] anytime to finalize the report.",
             border_style="bright_cyan",
@@ -1586,6 +1589,21 @@ def _handle_live(args: argparse.Namespace, cfg: LogViperConfig, out_console: Con
             source.stop()
             if session_log_writer is not None:
                 session_log_writer.close()
+
+        if not sig_state["stopping"]:
+            stop_reason = getattr(source, "stop_reason", None)
+            if stop_reason == "duration_reached":
+                out_console.print(
+                    f"\n[yellow]Capture duration limit ({duration_val}s) reached; finalizing report...[/yellow]"
+                )
+            elif stop_reason == "max_reconnects":
+                out_console.print(
+                    "\n[yellow]Lost connection to adb logcat after repeated reconnect attempts; finalizing report...[/yellow]"
+                )
+            elif stop_reason == "eof":
+                out_console.print(
+                    "\n[yellow]adb logcat stream ended (EOF); finalizing report...[/yellow]"
+                )
 
         if use_session and session_name:
             run_trigger = "manual_stop" if sig_state["stopping"] else "completed"
@@ -1964,7 +1982,7 @@ def main(argv: Sequence[str] | None = None, out_console: Console | None = None) 
                     serial=None,
                     package=None,
                     buffers="main,system,crash,events",
-                    duration=600,
+                    duration=None,
                     adb_path=None,
                     strict_package=False,
                     include_all_processes=None,
