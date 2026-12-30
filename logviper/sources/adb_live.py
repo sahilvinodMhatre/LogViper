@@ -501,16 +501,20 @@ def resolve_package_pids(
     if serial:
         base_cmd.extend(["-s", serial])
 
-    proc = subprocess.run(
-        [*base_cmd, "shell", "pidof", pkg],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
     pids: set[int] = set()
+    try:
+        proc = subprocess.run(
+            [*base_cmd, "shell", "pidof", pkg],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return pids
+
     if proc.returncode == 0 and proc.stdout.strip():
         for token in proc.stdout.strip().split():
             if token.isdigit():
@@ -520,15 +524,18 @@ def resolve_package_pids(
 
     # Fallback: parse `ps -A` (API 26+) or `ps`
     for ps_cmd in (["shell", "ps", "-A"], ["shell", "ps"]):
-        ps_proc = subprocess.run(
-            [*base_cmd, *ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
+        try:
+            ps_proc = subprocess.run(
+                [*base_cmd, *ps_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return pids
         if ps_proc.returncode != 0 or not ps_proc.stdout.strip():
             continue
         for line in ps_proc.stdout.splitlines():

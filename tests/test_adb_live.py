@@ -263,3 +263,20 @@ def test_adb_live_source_sets_stop_reason_for_duration_and_max_reconnects(
     assert list(src_rec.read_entries()) == []
     assert src_rec.stop_reason == "max_reconnects"
 
+
+def test_resolve_package_pids_returns_empty_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_timeout(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        raise adb_live.subprocess.TimeoutExpired(cmd=cmd, timeout=5.0)
+
+    monkeypatch.setattr(adb_live.subprocess, "run", raise_timeout)
+    assert adb_live.resolve_package_pids("adb", "com.demo.app", serial="emu-1") == set()
+
+    def pidof_miss_ps_timeout(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        if "pidof" in cmd:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        raise adb_live.subprocess.TimeoutExpired(cmd=cmd, timeout=5.0)
+
+    monkeypatch.setattr(adb_live.subprocess, "run", pidof_miss_ps_timeout)
+    assert adb_live.resolve_package_pids("adb", "com.demo.app", serial="emu-1") == set()
+
+
